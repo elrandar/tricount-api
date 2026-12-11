@@ -8,6 +8,7 @@ Based on reverse engineering of the bunq Tricount Android app.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,7 +27,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 # =============================================================================
 
 BASE_URL = "https://api.tricount.bunq.com"
-USER_AGENT = "com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C"
+# The backend rejects clients reporting an outdated app version (HTTP 422
+# "Please update your app"). When that happens, override without waiting for a
+# release: pass ``user_agent=`` to TricountAPI / load_client, or set the
+# TRICOUNT_USER_AGENT environment variable.
+USER_AGENT = "com.tribab.tricount.android:RELEASE:14.9.1:500004158:ANDROID:13:C"
+USER_AGENT_ENV_VAR = "TRICOUNT_USER_AGENT"
 REQUEST_ID = "049bfcdf-6ae4-4cee-af7b-45da31ea85d0"
 
 
@@ -550,15 +556,23 @@ class Credentials:
 # =============================================================================
 
 
+def _resolve_user_agent(user_agent: Optional[str]) -> str:
+    """Pick the User-Agent: explicit argument, then env var, then the default."""
+    for candidate in (user_agent, os.environ.get(USER_AGENT_ENV_VAR)):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return USER_AGENT
+
+
 class TricountAPI:
     """Tricount API client"""
 
-    def __init__(self, credentials: Credentials):
+    def __init__(self, credentials: Credentials, user_agent: Optional[str] = None):
         self.credentials = credentials
         self.session = requests.Session()
         self.session.headers.update(
             {
-                "User-Agent": USER_AGENT,
+                "User-Agent": _resolve_user_agent(user_agent),
                 "app-id": credentials.app_id,
                 "X-Bunq-Client-Request-Id": REQUEST_ID,
             }
@@ -2085,6 +2099,7 @@ class TricountAPI:
 
 def load_client(
     credentials_path: str | Path = "tricount_credentials.json",
+    user_agent: Optional[str] = None,
 ) -> TricountAPI:
     """Load credentials and create an authenticated client"""
     credentials_path = Path(credentials_path)
@@ -2094,6 +2109,6 @@ def load_client(
         creds = Credentials.generate()
         creds.save(credentials_path)
 
-    client = TricountAPI(creds)
+    client = TricountAPI(creds, user_agent=user_agent)
     client.authenticate()
     return client

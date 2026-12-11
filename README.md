@@ -60,6 +60,20 @@ client = TricountAPI(creds)
 user_id = client.authenticate()
 ```
 
+### "Please update your app" (HTTP 422)
+
+The client identifies itself as the official Android app, and Tricount rejects
+outdated app versions after some updates. If authentication fails with HTTP 422
+"Please update your app", supply a current User-Agent without waiting for a new
+release of this library:
+
+```python
+client = load_client(user_agent="com.tribab.tricount.android:RELEASE:<version>:<build>:ANDROID:13:C")
+```
+
+or set the `TRICOUNT_USER_AGENT` environment variable. An explicit `user_agent`
+argument takes precedence over the environment variable.
+
 ## Core Concepts
 
 ### Tricount Structure
