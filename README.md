@@ -68,11 +68,14 @@ outdated app versions after some updates. If authentication fails with HTTP 422
 release of this library:
 
 ```python
-client = load_client(user_agent="com.tribab.tricount.android:RELEASE:<version>:<build>:ANDROID:13:C")
+client = load_client(user_agent="com.bunq.tricount.android:RELEASE:<version>:<build>:ANDROID:13:C")
 ```
 
 or set the `TRICOUNT_USER_AGENT` environment variable. An explicit `user_agent`
 argument takes precedence over the environment variable.
+
+Keep the `com.bunq.tricount.android` prefix: the Play Store package name
+(`com.tribab.tricount.android`) is rejected with "Invalid client request".
 
 ## Core Concepts
 

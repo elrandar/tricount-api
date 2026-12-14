@@ -31,9 +31,12 @@ BASE_URL = "https://api.tricount.bunq.com"
 # "Please update your app"). When that happens, override without waiting for a
 # release: pass ``user_agent=`` to TricountAPI / load_client, or set the
 # TRICOUNT_USER_AGENT environment variable.
-USER_AGENT = "com.tribab.tricount.android:RELEASE:14.9.1:500004158:ANDROID:13:C"
+#
+# The app name is "com.bunq.tricount.android", which is what the app reports to
+# the API. It is not the Play Store package name (com.tribab.tricount.android),
+# which the backend rejects with HTTP 422 "Invalid client request".
+USER_AGENT = "com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C"
 USER_AGENT_ENV_VAR = "TRICOUNT_USER_AGENT"
-REQUEST_ID = "049bfcdf-6ae4-4cee-af7b-45da31ea85d0"
 
 
 # =============================================================================
@@ -564,17 +567,25 @@ def _resolve_user_agent(user_agent: Optional[str]) -> str:
     return USER_AGENT
 
 
+class _Session(requests.Session):
+    """Session that sends a unique request ID with every call, like the app."""
+
+    def prepare_request(self, request: requests.Request) -> requests.PreparedRequest:
+        prepared = super().prepare_request(request)
+        prepared.headers["X-Bunq-Client-Request-Id"] = str(uuid.uuid4())
+        return prepared
+
+
 class TricountAPI:
     """Tricount API client"""
 
     def __init__(self, credentials: Credentials, user_agent: Optional[str] = None):
         self.credentials = credentials
-        self.session = requests.Session()
+        self.session = _Session()
         self.session.headers.update(
             {
                 "User-Agent": _resolve_user_agent(user_agent),
                 "app-id": credentials.app_id,
-                "X-Bunq-Client-Request-Id": REQUEST_ID,
             }
         )
         self.user_id: Optional[int] = None
