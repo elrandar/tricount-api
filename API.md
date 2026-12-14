@@ -25,9 +25,9 @@ Tricounts are public (no password), but apps must identify themselves before usi
 
 | Header | Value | Notes |
 |--------|-------|-------|
-| `User-Agent` | `com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C` | Mimics the official Android app |
+| `User-Agent` | `com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C` | Mimics the official Android app |
 | `app-id` | UUID | Unique per app installation, persist across requests |
-| `X-Bunq-Client-Request-Id` | `049bfcdf-6ae4-4cee-af7b-45da31ea85d0` | Hardcoded constant from the app |
+| `X-Bunq-Client-Request-Id` | UUID | Random, new for every request |
 | `X-Bunq-Client-Authentication` | Token string | Added after authentication (see below) |
 
 ### Step 1: Generate Credentials
@@ -837,9 +837,9 @@ pub_pem = key.public_key().public_bytes(serialization.Encoding.PEM, serializatio
 # Authenticate
 session = requests.Session()
 session.headers = {
-    "User-Agent": "com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C",
+    "User-Agent": "com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C",
     "app-id": app_id,
-    "X-Bunq-Client-Request-Id": "049bfcdf-6ae4-4cee-af7b-45da31ea85d0",
+    "X-Bunq-Client-Request-Id": str(uuid.uuid4()),
 }
 resp = session.post("https://api.tricount.bunq.com/v1/session-registry-installation", json={
     "app_installation_uuid": app_id,

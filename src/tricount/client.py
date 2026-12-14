@@ -8,8 +8,9 @@ Based on reverse engineering of the bunq Tricount Android app.
 from __future__ import annotations
 
 import json
+import os
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -26,8 +27,16 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 # =============================================================================
 
 BASE_URL = "https://api.tricount.bunq.com"
-USER_AGENT = "com.bunq.tricount.android:RELEASE:7.0.7:3174:ANDROID:13:C"
-REQUEST_ID = "049bfcdf-6ae4-4cee-af7b-45da31ea85d0"
+# The backend rejects clients reporting an outdated app version (HTTP 422
+# "Please update your app"). When that happens, override without waiting for a
+# release: pass ``user_agent=`` to TricountAPI / load_client, or set the
+# TRICOUNT_USER_AGENT environment variable.
+#
+# The app name is "com.bunq.tricount.android", which is what the app reports to
+# the API. It is not the Play Store package name (com.tribab.tricount.android),
+# which the backend rejects with HTTP 422 "Invalid client request".
+USER_AGENT = "com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C"
+USER_AGENT_ENV_VAR = "TRICOUNT_USER_AGENT"
 
 
 # =============================================================================
@@ -50,11 +59,6 @@ def _extract_id(response_json: dict[str, object]) -> int:
     if not isinstance(id_obj, dict):
         raise ValueError(f"Unexpected response format: {response_json}")
     return int(id_obj["id"])
-
-
-def _slug(title: str) -> str:
-    """Filesystem-safe stem from a tricount title."""
-    return "".join(c if c.isalnum() or c in "-_" else "_" for c in title) or "tricount"
 
 
 # =============================================================================
@@ -555,17 +559,33 @@ class Credentials:
 # =============================================================================
 
 
+def _resolve_user_agent(user_agent: Optional[str]) -> str:
+    """Pick the User-Agent: explicit argument, then env var, then the default."""
+    for candidate in (user_agent, os.environ.get(USER_AGENT_ENV_VAR)):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return USER_AGENT
+
+
+class _Session(requests.Session):
+    """Session that sends a unique request ID with every call, like the app."""
+
+    def prepare_request(self, request: requests.Request) -> requests.PreparedRequest:
+        prepared = super().prepare_request(request)
+        prepared.headers["X-Bunq-Client-Request-Id"] = str(uuid.uuid4())
+        return prepared
+
+
 class TricountAPI:
     """Tricount API client"""
 
-    def __init__(self, credentials: Credentials):
+    def __init__(self, credentials: Credentials, user_agent: Optional[str] = None):
         self.credentials = credentials
-        self.session = requests.Session()
+        self.session = _Session()
         self.session.headers.update(
             {
-                "User-Agent": USER_AGENT,
+                "User-Agent": _resolve_user_agent(user_agent),
                 "app-id": credentials.app_id,
-                "X-Bunq-Client-Request-Id": REQUEST_ID,
             }
         )
         self.user_id: Optional[int] = None
@@ -1817,34 +1837,6 @@ class TricountAPI:
         return balances
 
     # -------------------------------------------------------------------------
-    # Export
-    # -------------------------------------------------------------------------
-
-    def download_tricount(
-        self,
-        public_token: str,
-        path: Optional[str | Path] = None,
-        *,
-        indent: Optional[int] = 2,
-    ) -> Path:
-        """
-        Fetch a tricount by its public token and write it to disk as JSON.
-
-        Args:
-            public_token: The tricount's public sharing token.
-            path: Destination file; defaults to "<title>.json" in the current directory.
-            indent: JSON indentation; None for compact output.
-
-        Returns:
-            The path written.
-        """
-        tricount = self.get_tricount(public_token)
-        out = Path(path) if path is not None else Path(f"{_slug(tricount.title)}.json")
-        out.write_text(json.dumps(asdict(tricount), indent=indent, ensure_ascii=False),
-                       encoding="utf-8")
-        return out
-
-    # -------------------------------------------------------------------------
     # Settlement Operations
     # -------------------------------------------------------------------------
 
@@ -2118,6 +2110,7 @@ class TricountAPI:
 
 def load_client(
     credentials_path: str | Path = "tricount_credentials.json",
+    user_agent: Optional[str] = None,
 ) -> TricountAPI:
     """Load credentials and create an authenticated client"""
     credentials_path = Path(credentials_path)
@@ -2127,6 +2120,6 @@ def load_client(
         creds = Credentials.generate()
         creds.save(credentials_path)
 
-    client = TricountAPI(creds)
+    client = TricountAPI(creds, user_agent=user_agent)
     client.authenticate()
     return client

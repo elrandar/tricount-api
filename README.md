@@ -16,12 +16,6 @@ An unofficial Python client for the Tricount (bunq) API, reverse-engineered from
 pip install tricount-api
 ```
 
-This also installs a `tricount` command-line tool. To get just the CLI :
-
-```bash
-pipx install tricount-api
-```
-
 ## Quick Start
 
 ```python
@@ -46,45 +40,25 @@ client.create_transaction(
 )
 ```
 
-## Command-Line Interface
+## Command Line
 
-Installing the package also provides a `tricount` command. Commands applying modifications are to use with care.
-Credentials, if not provided, are auto-generated on first use and saved to `tricount_credentials.json`
-in the current directory (override the path with `--creds`).
-
-Every command that targets a tricount takes its sharing token (from the URL:
-tricount.com/tABC123xyz) as the first argument.
+Installing the package also provides a `tricount` command. `TOKEN` is a tricount's
+sharing link, or just the last part of it (`tABC123xyz`).
 
 ```bash
-# Create a tricount, optionally with members
-tricount create "Trip to Tokyo" JPY --member Alice --member Bob
+tricount show TOKEN                # expenses and balances
+tricount balances TOKEN            # balances only
+tricount download TOKEN            # save as <title>.json (or: -o FILE)
 
-# Or join an existing one by its sharing token
-tricount join tABC123xyz
-
-# Add, rename, or remove members afterwards
-tricount member add tABC123xyz Charlie
-tricount member rename tABC123xyz Charlie "Charlie Smith"
-tricount member remove tABC123xyz Charlie
-
-# Add an expense (splits among everyone unless you pass --among)
-tricount add tABC123xyz "Dinner" 5000 Alice --among Alice --among Bob --category FOOD_AND_DRINK
-
-# Record a reimbursement (Bob pays Alice back), or delete a transaction by id
-tricount reimburse tABC123xyz Bob Alice 2500
-tricount delete-tx tABC123xyz 123
-
-# Read your data
-tricount list
-tricount balances tABC123xyz
-tricount show tABC123xyz
-
-# Save a tricount to a JSON file (<title>.json by default)
-tricount download tABC123xyz  --output my_tricount_file.json
+tricount join TOKEN                # add a tricount to your list
+tricount list                      # tricounts you have joined
 ```
 
-Run `tricount --help` for the full list, or `tricount <command> --help` for a command's
-arguments. To generate or replace credentials explicitly, use `tricount init`.
+`show`, `balances` and `list` accept `--json` for use in scripts.
+
+Credentials are created on first use in `~/.config/tricount/credentials.json`. Use
+`tricount --creds FILE ...` to pick another file, for example one created by the
+Python client. Anyone with this file can access your tricounts, so keep it private.
 
 ## Authentication
 
@@ -105,6 +79,23 @@ creds = Credentials.load(Path("my_credentials.json"))
 client = TricountAPI(creds)
 user_id = client.authenticate()
 ```
+
+### "Please update your app" (HTTP 422)
+
+The client identifies itself as the official Android app, and Tricount rejects
+outdated app versions after some updates. If authentication fails with HTTP 422
+"Please update your app", supply a current User-Agent without waiting for a new
+release of this library:
+
+```python
+client = load_client(user_agent="com.bunq.tricount.android:RELEASE:<version>:<build>:ANDROID:13:C")
+```
+
+or set the `TRICOUNT_USER_AGENT` environment variable. An explicit `user_agent`
+argument takes precedence over the environment variable.
+
+Keep the `com.bunq.tricount.android` prefix: the Play Store package name
+(`com.tribab.tricount.android`) is rejected with "Invalid client request".
 
 ## Core Concepts
 
