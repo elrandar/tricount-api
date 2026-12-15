@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tricount-api"
-version = "0.1.4"
-description = "Unofficial Python client for the Tricount (bunq) API"
+version = "0.1.5"
+description = "Unofficial Tricount API client for Python: read, export, back up and automate your tricounts"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -18,7 +18,12 @@ keywords = [
     "expense",
     "splitting",
     "api",
-    "client"
+    "client",
+    "export",
+    "csv",
+    "backup",
+    "splitwise",
+    "shared-expenses"
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -29,6 +34,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Office/Business :: Financial :: Accounting",
     "Typing :: Typed",
 ]
@@ -46,9 +52,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/elrandar/tricount-api"
+Homepage = "https://elrandar.github.io/tricount-api/"
+Documentation = "https://elrandar.github.io/tricount-api/"
 Repository = "https://github.com/elrandar/tricount-api"
-Documentation = "https://github.com/elrandar/tricount-api#readme"
+Issues = "https://github.com/elrandar/tricount-api/issues"
+Changelog = "https://github.com/elrandar/tricount-api/releases"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tricount"]
@@ -97,4 +105,7 @@ python_functions = ["test_*"]
 dev = [
     "mypy>=1.20.0",
     "types-requests>=2.33.0.20260402",
+]
+docs = [
+    "mkdocs-material>=9.6",
 ]
