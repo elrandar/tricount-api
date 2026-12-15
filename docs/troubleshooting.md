@@ -1,0 +1,51 @@
+---
+description: >-
+  Fix common tricount-api errors: HTTP 422 "Please update your app",
+  "Invalid client request", HTTP 429 rate limits and 404 not found.
+---
+
+# Troubleshooting
+
+## HTTP 422 "Please update your app"
+
+The client identifies itself as the official Android app, and Tricount rejects old
+app versions after some updates. Upgrade first:
+
+```bash
+pip install --upgrade tricount-api
+```
+
+If no fixed release is out yet, pass the User-Agent of a current app version:
+
+```python
+client = load_client(
+    user_agent="com.bunq.tricount.android:RELEASE:<version>:<build>:ANDROID:13:C"
+)
+```
+
+or set the `TRICOUNT_USER_AGENT` environment variable. An explicit `user_agent`
+argument takes precedence over the environment variable.
+
+## HTTP 422 "Invalid client request"
+
+The User-Agent must start with `com.bunq.tricount.android`. The Play Store package
+name, `com.tribab.tricount.android`, is rejected with this error.
+
+## HTTP 429 Too Many Requests
+
+Tricount rate-limits clients that send many requests in a short time, and the
+limit can last ten minutes or more. Wait, then send fewer requests: fetch a
+tricount once and work on the returned object rather than fetching it in a loop.
+
+## HTTP 404 or "No tricount found"
+
+Check the token: it is the part of the sharing link that starts with `t`. Tokens
+are case-sensitive. `get_tricount_by_id()` only finds tricounts you have created or
+joined.
+
+## Is the API down?
+
+A [daily check](https://github.com/elrandar/tricount-api/actions/workflows/api-check.yml)
+logs in and reads a test tricount every morning. If it is red, the problem is on
+Tricount's side or needs a library update; see the
+[open issues](https://github.com/elrandar/tricount-api/issues).

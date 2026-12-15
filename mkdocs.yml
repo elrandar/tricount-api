@@ -1,0 +1,76 @@
+site_name: tricount-api
+site_description: >-
+  Unofficial Tricount API client for Python. Export a tricount to CSV or Excel,
+  back it up as JSON, and add expenses from your own scripts.
+site_url: https://elrandar.github.io/tricount-api/
+repo_url: https://github.com/elrandar/tricount-api
+repo_name: elrandar/tricount-api
+edit_uri: edit/main/docs/
+copyright: Unofficial project, not affiliated with Tricount or bunq. MIT licensed.
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - search.suggest
+    - search.highlight
+  icon:
+    repo: fontawesome/brands/github
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Export a tricount to CSV or Excel: guides/export-csv.md
+      - Back up a tricount: guides/backup.md
+      - Add expenses from code: guides/add-expenses.md
+      - Manage tricounts and members: guides/manage.md
+  - Reference:
+      - Python client: reference/python.md
+      - HTTP API: reference/http-api.md
+  - Troubleshooting: troubleshooting.md
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/elrandar/tricount-api
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/tricount-api/

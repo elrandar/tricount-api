@@ -158,7 +158,7 @@ class Amount:
 
     Note: The API returns amounts as strings. Expenses are negative values,
     income/reimbursements are positive. Values are in full currency units
-    (e.g., "1500" means 1500 JPY or 15.00 EUR), NOT cents.
+    (e.g., "1500" means 1500 JPY and "15.5" means 15.50 EUR), NOT cents.
     """
 
     value: str
