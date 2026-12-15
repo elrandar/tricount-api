@@ -10,6 +10,7 @@ copyright: Unofficial project, not affiliated with Tricount or bunq. MIT license
 
 theme:
   name: material
+  custom_dir: overrides
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
