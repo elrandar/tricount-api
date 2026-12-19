@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import requests
 from cryptography.hazmat.backends import default_backend
@@ -37,6 +37,18 @@ BASE_URL = "https://api.tricount.bunq.com"
 # which the backend rejects with HTTP 422 "Invalid client request".
 USER_AGENT = "com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C"
 USER_AGENT_ENV_VAR = "TRICOUNT_USER_AGENT"
+
+
+class CredentialsNotReusableError(requests.HTTPError):
+    """
+    The credentials were registered before but have no device token.
+
+    Since December 19, 2026, Tricount registers an installation UUID only once.
+    Logging in again needs the device token returned by that first
+    registration, which clients before tricount-api 0.1.6 did not save. Such
+    credentials cannot log in any more: generate new ones and join your
+    tricounts again with their sharing tokens.
+    """
 
 
 # =============================================================================
@@ -517,22 +529,34 @@ class Credentials:
 
     app_id: str
     public_key_pem: str
+    # Returned by the first login and needed by every later one. Kept with the
+    # credentials: authenticate() fills it in, save() writes it.
+    device_token: Optional[str] = None
+
+    def to_dict(self) -> dict[str, str]:
+        data = {"app_id": self.app_id, "public_key_pem": self.public_key_pem}
+        if self.device_token:
+            data["device_token"] = self.device_token
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Credentials:
+        return cls(
+            app_id=data["app_id"],
+            public_key_pem=data["public_key_pem"],
+            device_token=data.get("device_token") or None,
+        )
 
     def save(self, path: Path) -> None:
         """Save credentials to file"""
         with open(path, "w") as f:
-            json.dump(
-                {"app_id": self.app_id, "public_key_pem": self.public_key_pem},
-                f,
-                indent=2,
-            )
+            json.dump(self.to_dict(), f, indent=2)
 
     @classmethod
     def load(cls, path: Path) -> Credentials:
         """Load credentials from file"""
         with open(path) as f:
-            data = json.load(f)
-        return cls(app_id=data["app_id"], public_key_pem=data["public_key_pem"])
+            return cls.from_dict(json.load(f))
 
     @classmethod
     def generate(cls) -> Credentials:
@@ -592,7 +616,17 @@ class TricountAPI:
         self._authenticated = False
 
     def authenticate(self) -> int:
-        """Authenticate with the API and return user ID"""
+        """
+        Authenticate with the API and return user ID.
+
+        The first login registers the installation and stores the returned
+        device token in ``self.credentials.device_token``; save the credentials
+        afterwards (load_client() does) so that later logins can use it.
+        """
+        # Later logins identify the device with its device token. The session
+        # token must not be sent here ("Superfluous authentication").
+        headers = {"X-Bunq-Client-Authentication": self.credentials.device_token or None}
+        self.session.headers.pop("X-Bunq-Client-Authentication", None)
         resp = self.session.post(
             f"{BASE_URL}/v1/session-registry-installation",
             json={
@@ -600,20 +634,39 @@ class TricountAPI:
                 "client_public_key": self.credentials.public_key_pem,
                 "device_description": "Android",
             },
+            headers=headers,
         )
+        if resp.status_code == 400 and not self.credentials.device_token:
+            try:
+                reason = resp.json()["Error"][0]["error_description"]
+            except (ValueError, LookupError, TypeError):
+                reason = ""
+            if "already in use" in reason:
+                raise CredentialsNotReusableError(
+                    "These credentials were registered without saving their device "
+                    "token, and Tricount no longer lets them log in again (change of "
+                    "December 19, 2026). Generate new credentials and join your "
+                    "tricounts again with their sharing tokens.",
+                    response=resp,
+                )
         resp.raise_for_status()
         data = resp.json()
 
         token: Optional[str] = None
+        device_token: Optional[str] = None
         user_id: Optional[int] = None
         for item in data["Response"]:
             if "Token" in item:
                 token = str(item["Token"]["token"])
+            if "TokenDevice" in item:
+                device_token = str(item["TokenDevice"]["token"])
             if "UserPerson" in item:
                 user_id = int(item["UserPerson"]["id"])
 
         if not token or user_id is None:
             raise RuntimeError(f"Failed to authenticate: {data}")
+        if device_token:
+            self.credentials.device_token = device_token
 
         self.session.headers["X-Bunq-Client-Authentication"] = token
         self.user_id = user_id
@@ -2121,5 +2174,8 @@ def load_client(
         creds.save(credentials_path)
 
     client = TricountAPI(creds, user_agent=user_agent)
+    device_token = creds.device_token
     client.authenticate()
+    if creds.device_token != device_token:
+        creds.save(credentials_path)
     return client

@@ -28,7 +28,7 @@ Tricounts are public (no password), but apps must identify themselves before usi
 | `User-Agent` | `com.bunq.tricount.android:RELEASE:14.10.1:500004160:ANDROID:13:C` | Mimics the official Android app |
 | `app-id` | UUID | Unique per app installation, persist across requests |
 | `X-Bunq-Client-Request-Id` | UUID | Random, new for every request |
-| `X-Bunq-Client-Authentication` | Token string | Added after authentication (see below) |
+| `X-Bunq-Client-Authentication` | Token string | Session token, added after authentication (see below) |
 
 ### Step 1: Generate Credentials
 
@@ -53,19 +53,43 @@ Content-Type: application/json
 }
 ```
 
-**Response:**
+**Response** (each item is an object with one key; don't rely on their order):
 ```json
 {
   "Response": [
-    { "Token": { "token": "<auth-token-string>", ... } },
-    { "UserPerson": { "id": <user-id-int>, "display_name": "tricount participant", "public_uuid": "...", ... } }
+    { "Id": { "id": <int> } },
+    { "Token": { "token": "<session-token>", ... } },
+    { "UserPerson": { "id": <user-id-int>, "display_name": "tricount participant", "session_timeout": 604800, ... } },
+    { "TokenDevice": { "token": "<device-token>", ... } },
+    { "ServerPublicKey": { "server_public_key": "..." } },
+    ...
   ]
 }
 ```
 
 Extract:
-- `Token.token` → use as `X-Bunq-Client-Authentication` header
+- `Token.token` → session token, use as `X-Bunq-Client-Authentication` header
 - `UserPerson.id` → your user ID for subsequent requests
+- `TokenDevice.token` → device token: **persist it with the credentials**
+
+### Logging in again
+
+Since December 19, 2026, an `app_installation_uuid` can be registered only once.
+Repeating the request above as is returns HTTP 400 "Cannot register device. The
+provided UUID is already in use." To log in again, send the same request with the
+device token from the first registration:
+
+```
+POST /v1/session-registry-installation
+X-Bunq-Client-Authentication: <device-token>
+```
+
+The response has the same shape, with a new session token, the same user and the
+same device token. No request signature is needed. Sending the session token here
+instead is rejected with HTTP 403 "Superfluous authentication". Credentials whose
+device token was not saved cannot log in again: register new ones.
+
+A session token stays valid for `session_timeout` seconds (7 days).
 
 ---
 
@@ -846,8 +870,10 @@ resp = session.post("https://api.tricount.bunq.com/v1/session-registry-installat
     "client_public_key": pub_pem,
     "device_description": "Android",
 })
-token = resp.json()["Response"][0]["Token"]["token"]
-user_id = resp.json()["Response"][1]["UserPerson"]["id"]
+items = {k: v for item in resp.json()["Response"] for k, v in item.items()}
+token = items["Token"]["token"]
+user_id = items["UserPerson"]["id"]
+device_token = items["TokenDevice"]["token"]  # save it: later logins send it as X-Bunq-Client-Authentication
 session.headers["X-Bunq-Client-Authentication"] = token
 
 # Fetch tricount

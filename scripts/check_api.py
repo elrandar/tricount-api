@@ -53,7 +53,7 @@ def main() -> None:
             check(bool(os.environ.get(name)), f"secret {name} is not set")
         try:
             data = json.loads(os.environ["TRICOUNT_CREDENTIALS"])
-            creds = Credentials(app_id=data["app_id"], public_key_pem=data["public_key_pem"])
+            creds = Credentials.from_dict(data)
         except (ValueError, KeyError, TypeError):
             raise ValueError(
                 "TRICOUNT_CREDENTIALS must be the contents of a credentials JSON file"

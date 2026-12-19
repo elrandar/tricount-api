@@ -32,6 +32,7 @@ from tricount.client import (
     Amount,
     AttachmentUrl,
     Credentials,
+    CredentialsNotReusableError,
     GalleryAttachment,
     Member,
     Settlement,
@@ -44,7 +45,7 @@ from tricount.client import (
     load_client,
 )
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 
 __all__ = [
     # Version
@@ -68,6 +69,7 @@ __all__ = [
     "GalleryAttachment",
     "Tricount",
     "Credentials",
+    "CredentialsNotReusableError",
     # Main client
     "TricountAPI",
     # Convenience function

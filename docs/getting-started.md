@@ -49,7 +49,12 @@ creds.save(Path("my_credentials.json"))
 creds = Credentials.load(Path("my_credentials.json"))
 client = TricountAPI(creds)
 user_id = client.authenticate()
+creds.save(Path("my_credentials.json"))  # keeps the device token from the first login
 ```
+
+The first login returns a device token, which `authenticate()` stores in
+`creds.device_token`. Later logins need it, so save the credentials after the
+first `authenticate()`. `load_client()` does this for you.
 
 ## Find a tricount's token
 
