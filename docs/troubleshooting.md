@@ -1,10 +1,27 @@
 ---
 description: >-
   Fix common tricount-api errors: HTTP 422 "Please update your app",
-  "Invalid client request", HTTP 429 rate limits and 404 not found.
+  "Invalid client request", HTTP 400 "UUID is already in use", HTTP 429 rate
+  limits and 404 not found.
 ---
 
 # Troubleshooting
+
+## HTTP 400 "Cannot register device. The provided UUID is already in use."
+
+Since December 19, 2026, Tricount registers each set of credentials only once, and
+later logins need the device token returned by that first login. tricount-api
+0.1.6 and later save it in the credentials file. Upgrade:
+
+```bash
+pip install --upgrade tricount-api
+```
+
+Credentials created with an older version never saved their device token and
+cannot log in again: `authenticate()` raises `CredentialsNotReusableError`. Delete
+or move the old credentials file, let `load_client()` create a new one, and join
+your tricounts again with `join_tricount()` and their sharing tokens. If you
+linked yourself to a member, call `link_to_member()` again too.
 
 ## HTTP 422 "Please update your app"
 
