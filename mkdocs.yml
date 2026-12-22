@@ -41,6 +41,7 @@ nav:
   - Home: index.md
   - Getting started: getting-started.md
   - Guides:
+      - Use the command line: guides/command-line.md
       - Export a tricount to CSV or Excel: guides/export-csv.md
       - Back up a tricount: guides/backup.md
       - Add expenses from code: guides/add-expenses.md
