@@ -1,0 +1,56 @@
+# Checks daily that the Tricount API still works with this client, using a
+# test account and a test tricount. Creates nothing.
+#
+# Repository secrets:
+#   TRICOUNT_CREDENTIALS  contents of the test account's credentials JSON file
+#   TRICOUNT_TEST_TOKEN   sharing token of the test tricount (see scripts/check_api.py)
+name: API check
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["src/**", "scripts/check_api.py"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # to report failures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Check the API
+        env:
+          TRICOUNT_CREDENTIALS: ${{ secrets.TRICOUNT_CREDENTIALS }}
+          TRICOUNT_TEST_TOKEN: ${{ secrets.TRICOUNT_TEST_TOKEN }}
+        run: |
+          set -o pipefail
+          uv run --no-dev python scripts/check_api.py | tee check.log
+
+      - name: Open or update an issue
+        if: failure() && github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="API check failing"
+          { echo "The daily API check failed: $RUN_URL"; echo; echo '```'; cat check.log 2>/dev/null; echo '```'; } > body.md
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
