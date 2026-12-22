@@ -68,8 +68,8 @@ client.rename_member(tricount, alice, "Alice Smith")
 client.delete_member(tricount, alice)
 ```
 
-A member who has expenses can't be removed completely: they are marked `DELETED`
-and stay in the data.
+A member who is part of an expense or payment can't be removed: the API answers
+without an error, but keeps them in the tricount.
 
 ## Fetch several tricounts at once
 
