@@ -9,10 +9,10 @@ import requests
 
 pytest.importorskip("typer")
 
-from tricount.cli import app, main
+from tricount.cli import app, main, render
 from tricount.cli.errors import CliError
 from tricount.cli.match import find, parse_day, token_from
-from tricount.cli.money import balances, parse_amount, split_evenly
+from tricount.cli.money import balances, parse_amount, settle, split
 from tricount.cli.state import State, connect
 from tricount.client import (
     Allocation,
@@ -79,6 +79,33 @@ class FakeAPI:
         tricount.transactions.append(entry(id, what, -amount, payer.uuid, {}))
         return id
 
+    def create_reimbursement(self, tricount, payer, receiver, amount, date):
+        self.created.append((payer.uuid, receiver.uuid, amount))
+        shares = {receiver.uuid: amount, payer.uuid: 0}
+        kind = TransactionType.BALANCE
+        tricount.transactions.append(entry(15, "Paid", amount, payer.uuid, shares, kind))
+        return 15
+
+    def create_tricount(self, title, currency):
+        self.trip = Tricount(9, "n", title, "", currency, "tNEW", [Member(9, "n", "someone")])
+        return 9
+
+    def get_tricount_by_id(self, id):
+        return self.trip
+
+    def leave_tricount(self, tricount):
+        self.joined = False
+
+    def add_members(self, tricount, names):
+        self.sent = [m.uuid for m in tricount.members]
+        self.trip.members += [Member(0, n, n) for n in names]
+
+    def rename_member(self, tricount, member, name):
+        next(m for m in self.trip.members if m.uuid == member.uuid).display_name = name
+
+    def delete_member(self, tricount, member):
+        next(m for m in self.trip.members if m.uuid == member.uuid).status = "DELETED"
+
     def delete_transaction(self, tricount, id):
         tricount.transactions = [t for t in tricount.transactions if t.id != id]
 
@@ -105,7 +132,12 @@ def cli(api, monkeypatch, capsys):
     return call
 
 
-def test_whole_flow_without_a_terminal(api, cli):
+@pytest.fixture
+def pretty(monkeypatch):
+    monkeypatch.setattr(render, "pretty", lambda: True)
+
+
+def test_whole_flow_without_prompts(api, cli, pretty):
     assert cli("join", "https://tricount.com/tABC", "--as", "alex")[0] == 0
     assert State.load().me == {"tABC": "a"}
     assert api.linked is None  # linking would rename another member
@@ -174,7 +206,7 @@ def test_suggests_the_right_name(api, cli):
     assert 'No member called "bbo" in Tokyo trip' in err and "Did you mean Bob?" in err
 
 
-def test_other_peoples_text_is_harmless(api, cli):
+def test_other_peoples_text_is_harmless(api, cli, pretty):
     cli("join", "tABC", "--as", "alex")
     api.trip.title = "Trip [/oops]\x1b[2J"
     api.trip.transactions[0].description = "[red]Taxi[/red]\nfake"
@@ -198,7 +230,7 @@ def test_tricount_errors_are_readable(api, cli, monkeypatch):
 
 @pytest.mark.parametrize("amount, people", [("100.00", 3), ("0.01", 2), ("1000", 7)])
 def test_shares_add_up(amount, people):
-    shares = [s for _, s in split_evenly(Decimal(amount), range(people))]
+    shares = [s for _, s in split(Decimal(amount), [(i, 1) for i in range(people)])]
     assert sum(shares) == Decimal(amount)
     assert max(shares) - min(shares) <= Decimal(1).scaleb(Decimal(amount).as_tuple().exponent)
 
@@ -275,3 +307,121 @@ def test_missing_packages_explain_themselves(monkeypatch):
     monkeypatch.delitem(sys.modules, "tricount.cli.app")
     with pytest.raises(SystemExit, match=r"tricount-api\[cli\]"):
         main()
+
+
+@pytest.fixture
+def alex(cli):
+    cli("join", "tABC", "--as", "alex")
+
+
+def test_piped_output_is_tab_separated(api, cli, alex):
+    assert cli()[1] == "Alex\t-14400\tJPY\nBob\t30000\tJPY\nChloé\t-15600\tJPY\n"
+    assert cli("settle")[1] == "Chloé\tBob\t15600\tJPY\nAlex\tBob\t14400\tJPY\n"
+    assert cli("list")[1] == "tABC\tTokyo trip\tJPY\t3\tFalse\tTrue\n"
+    api.trip.transactions[2].description = "a\tb\nc"
+    first = cli("log")[1].splitlines()[0].split("\t")
+    assert first == ["3", "2026-12-13 10:00:00", "expense", "a b c", "3600", "JPY", "Alex", ""]
+
+
+def test_json(api, cli, alex):
+    data = json.loads(cli("--json")[1])
+    assert data["me"] == "Alex" and data["balances"] == {
+        "Alex": -14400,
+        "Bob": 30000,
+        "Chloé": -15600,
+    }
+    assert json.loads(cli("settle", "--json")[1])[0]["amount"] == 15600
+    assert json.loads(cli("list", "--json")[1])[0]["current"] is True
+    ramen = json.loads(cli("log", "--json", "--by", "me")[1])
+    assert [e["description"] for e in ramen] == ["Ramen"]
+    assert ramen[0]["shares"] == {"Alex": 1200, "Bob": 1200, "Chloé": 1200}
+
+
+def test_log_filters(api, cli, alex, pretty):
+    assert "Hotel" in cli("log", "--since", "2026-12-12")[1]
+    assert "Taxi" not in cli("log", "--since", "2026-12-12")[1]
+    assert "Nothing found" in cli("log", "--since", "2026-12-20")[1]
+    api.trip.transactions *= 10
+    assert "20 of 30" in cli("log")[1]
+    assert cli("log", "--all")[1].count("Hotel") == 10
+
+
+def test_settle_clears_everything(api, cli, alex, pretty):
+    out = cli("settle")[1]
+    assert "¥15,600" in out and "¥14,400" in out
+    values = {"a": Decimal(-7), "b": Decimal(-3), "c": Decimal(4), "d": Decimal(6), "e": Decimal(0)}
+    for payer, receiver, amount in settle(values):
+        values[payer] += amount
+        values[receiver] -= amount
+    assert not any(values.values())
+
+
+def test_pay_and_undo(api, cli, alex):
+    code, out, _ = cli("pay", "bob", "14400")
+    assert code == 0 and "You paid Bob ¥14,400" in out and "all settled up" in out
+    assert api.created == [("a", "b", 14400)]
+    assert "Removed" in cli("undo")[1]
+    assert "Bob paid you" in cli("pay", "me", "100", "--by", "bob")[1]
+    assert cli("pay", "me", "100")[0] == 1
+
+
+def test_uneven_split(api, cli, alex):
+    out = cli("add", "1000", "Hotel", "--split", "alex:2,bob:1")[1]
+    assert api.created[0][3] == {"a": 667, "b": 333}
+    assert "you ¥667, Bob ¥333" in out
+    for bad in ("alex", "alex:0", "alex:x", "alex:1,me:2", "zed:1"):
+        assert cli("add", "1000", "Hotel", "--split", bad)[0] == 1
+    assert cli("add", "1000", "Hotel", "--split", "alex:1", "--for", "bob")[0] == 1
+    assert len(api.created) == 1
+
+
+def test_new_and_leave(api, cli):
+    assert cli("new", "Ski", "trip", "-c", "euro", "--as", "Alex")[0] == 1
+    assert cli("new", "Ski", "-c", "eur", "--as", "Alex", "--with", "Bob,bob")[0] == 1
+    code, out, _ = cli("new", "Ski", "trip", "-c", "eur", "--as", "Alex", "--with", "Bob, Chloé")
+    assert code == 0 and "Ski trip · EUR · Alex, Bob, Chloé" in out
+    assert "https://tricount.com/tNEW" in out
+    assert [m.display_name for m in api.trip.members] == ["Alex", "Bob", "Chloé"]
+    assert State.load().me == {"tNEW": "n"}
+    assert cli("leave", "ski")[0] == 0
+    assert State.load().current is None
+
+
+def test_members(api, cli, alex):
+    assert "part of 3 entries" in cli("member", "remove", "chloé", "--yes")[2]
+    api.trip.transactions = []
+    assert "--yes" in cli("member", "remove", "chloé")[2]
+    assert cli("member", "remove", "chloé", "--yes")[0] == 0
+    assert cli("member", "add", "Bob")[0] == 1
+    assert cli("member", "add", "Dan", "Eve")[0] == 0
+    assert api.sent == ["a", "b"]  # does not bring Chloé back
+    assert cli("member", "rename", "bob", "Alex")[0] == 1
+    assert cli("member", "rename", "bob", "Robert")[0] == 0
+    names = [m.display_name for m in api.trip.members if m.status == "ACTIVE"]
+    assert names == ["Alex", "Robert", "Dan", "Eve"]
+
+
+def test_export(api, cli, alex, tmp_path):
+    api.trip.transactions[0].description = "=1+1"
+    path = tmp_path / "trip.csv"
+    assert cli("export", str(path))[0] == 0
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == "date,type,description,amount,currency,by,category,Alex,Bob,Chloé"
+    assert lines[1] == "2026-12-11 10:00:00,expense,'=1+1,2400,JPY,Chloé,,800,800,800"
+    assert cli("export", str(path))[0] == 1
+    assert cli("export", str(path), "--force")[0] == 0
+    assert cli("export", str(tmp_path / "x.pdf"))[0] == 1
+    assert cli("export", str(tmp_path / "x.json"))[0] == 0
+    assert json.loads((tmp_path / "x.json").read_text())["title"] == "Tokyo trip"
+    assert cli("export", "-")[1].startswith("date,type")
+
+
+def test_archived_is_read_only(api, cli, alex):
+    api.trip.status = "READ_ONLY"
+    assert "archived" in cli("add", "100", "Tea")[2]
+    assert cli("log")[0] == 0
+
+
+def test_options_before_a_command_are_not_ignored(api, cli, alex):
+    assert cli("--in", "home", "add", "100", "Tea")[0] == 1
+    assert not api.created

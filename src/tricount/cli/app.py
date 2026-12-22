@@ -5,8 +5,10 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Optional, TypeVar
 
 import requests
@@ -15,8 +17,9 @@ import typer
 from tricount import __version__
 from tricount.cli import render
 from tricount.cli.errors import CliError
+from tricount.cli.export import active, entry, plain, print_json, print_rows, to_csv, to_json
 from tricount.cli.match import find, find_category, parse_day, token_from
-from tricount.cli.money import balances, money, parse_amount, split_evenly
+from tricount.cli.money import balances, money, parse_amount, settle, split
 from tricount.cli.state import State, connect
 from tricount.client import CredentialsNotReusableError, Member, Tricount, TricountAPI
 
@@ -28,6 +31,19 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
+members = typer.Typer(help="Add, rename or remove members, for everybody.", no_args_is_help=True)
+app.add_typer(members, name="member")
+
+In = Annotated[
+    Optional[str],
+    typer.Option("--in", metavar="TRICOUNT", help="Another tricount, just this once."),
+]
+Json = Annotated[bool, typer.Option("--json", help="Print JSON.")]
+On = Annotated[
+    Optional[str],
+    typer.Option(metavar="DAY", help="yesterday, a weekday, or 2026-12-18. Default: today."),
+]
+As = Annotated[Optional[str], typer.Option("--as", metavar="NAME", help="Which member you are.")]
 
 
 @contextmanager
@@ -110,6 +126,51 @@ def _current(state: State) -> str:
     return state.current
 
 
+def _open(state: State, where: str | None, change: bool = False) -> tuple[TricountAPI, Tricount]:
+    """Log in and fetch the tricount a command is about."""
+    if not where:
+        _current(state)
+    with _working("Loading"):
+        api = connect()
+        tricount = api.get_tricount(_pick_tricount(api, where) if where else _current(state))
+    if change and tricount.is_archived:
+        raise CliError(f"{render.clean(tricount.title)} is archived", "Unarchive it in the app.")
+    return api, tricount
+
+
+def _me(state: State, tricount: Tricount) -> Member | None:
+    return tricount.get_member_by_uuid(state.me.get(tricount.public_identifier_token, ""))
+
+
+def _payer(state: State, tricount: Tricount, by: str | None) -> tuple[Member, Member | None]:
+    """Who pays, and who the user is if that is known."""
+    if by and by.strip().lower() != "me":
+        return _person(tricount, by), _me(state, tricount)
+    me = _identify(state, tricount, None)
+    return me, me
+
+
+def _remember(state: State, tricount: Tricount, id: int, description: str) -> None:
+    token = tricount.public_identifier_token
+    state.added.append({"token": token, "id": id, "description": description})
+    state.save()
+
+
+def _called(member: Member, me: Member | None) -> str:
+    return "you" if me and member.uuid == me.uuid else render.clean(member.display_name)
+
+
+def _confirm(question: str, yes: bool) -> None:
+    if yes:
+        return
+    if not _interactive():
+        raise CliError(question, "Confirm with: --yes")
+    import questionary
+
+    if not questionary.confirm(question, default=False).unsafe_ask():
+        raise typer.Exit(1)
+
+
 def _version(show: bool) -> None:
     if show:
         typer.echo(f"tricount {__version__}")
@@ -119,17 +180,38 @@ def _version(show: bool) -> None:
 @app.callback(invoke_without_command=True)
 def overview(
     ctx: typer.Context,
+    where: In = None,
+    as_json: Json = False,
     version: Annotated[
         bool, typer.Option("--version", callback=_version, is_eager=True, help="Show the version.")
     ] = False,
 ) -> None:
     if ctx.invoked_subcommand:
+        if where or as_json:
+            raise CliError(
+                "Put options after the command",
+                f"Like: tricount {ctx.invoked_subcommand} --in NAME",
+            )
         return
     state = State.load()
-    token = _current(state)
-    with _working("Loading"):
-        tricount = connect().get_tricount(token)
-    render.overview(tricount, state.me.get(token))
+    _, tricount = _open(state, where)
+    me = _me(state, tricount)
+    names = {m.uuid: m.display_name for m in tricount.members}
+    values = [(u, v) for u, v in balances(tricount).items()]
+    if as_json:
+        print_json(
+            {
+                "title": tricount.title,
+                "token": tricount.public_identifier_token,
+                "currency": tricount.currency,
+                "me": me.display_name if me else None,
+                "balances": {names.get(u, u): plain(v) for u, v in values},
+            }
+        )
+    elif render.pretty():
+        render.overview(tricount, me.uuid if me else None, active(tricount))
+    else:
+        print_rows((names.get(u, u), plain(v), tricount.currency) for u, v in values)
 
 
 @app.command()
@@ -200,6 +282,19 @@ def use(
     render.done(f"Now using {render.clean(tricount.title)}")
 
 
+def _weights(tricount: Tricount, text: str, me: Member | None) -> list[tuple[Member, int]]:
+    result = {}
+    for part in text.split(","):
+        name, _, weight = part.rpartition(":")
+        if not (name and weight.strip().isdecimal() and int(weight)):
+            raise CliError(f'Can\'t read the share "{part}"', "Try: --split alex:2,bob:1")
+        member = _person(tricount, name, me)
+        if member.uuid in result:
+            raise CliError(f"{render.clean(member.display_name)} is listed twice")
+        result[member.uuid] = (member, int(weight))
+    return list(result.values())
+
+
 @app.command()
 def add(
     amount: Annotated[str, typer.Argument(metavar="AMOUNT", help="How much, like 42.50.")],
@@ -213,50 +308,43 @@ def add(
         Optional[str],
         typer.Option("--for", metavar="NAMES", help="Who shares it, like alex,bob. Default: all."),
     ] = None,
-    on: Annotated[
-        Optional[str],
-        typer.Option(metavar="DAY", help="yesterday, a weekday, or 2026-12-18. Default: today."),
-    ] = None,
+    on: On = None,
     category: Annotated[
         Optional[str],
         typer.Option(
             "--category", "-c", metavar="CATEGORY", help="Like food, transport or groceries."
         ),
     ] = None,
-    where: Annotated[
+    weights: Annotated[
         Optional[str],
-        typer.Option("--in", metavar="TRICOUNT", help="Another tricount, just this once."),
+        typer.Option("--split", metavar="SHARES", help="Uneven shares, like alex:2,bob:1."),
     ] = None,
+    where: In = None,
 ) -> None:
-    """Add an expense, split equally."""
+    """Add an expense. Everybody shares it equally unless you say otherwise."""
     state = State.load()
     day = parse_day(on, datetime.now())
     kind = find_category(category) if category else None
-    if not where:
-        _current(state)
-    with _working("Loading"):
-        api = connect()
-        token = _pick_tricount(api, where) if where else _current(state)
-        tricount = api.get_tricount(token)
+    if among and weights:
+        raise CliError("Use either --for or --split, not both")
+    api, tricount = _open(state, where, change=True)
     currency = tricount.currency
     total = parse_amount(amount, currency)
-    me = tricount.get_member_by_uuid(state.me.get(token, ""))
-    if by and by.strip().lower() != "me":
-        payer = _person(tricount, by)  # no need to know who the user is
-    else:
-        payer = me = _identify(state, tricount, None)
-    if among:
+    payer, me = _payer(state, tricount, by)
+    if weights:
+        people = _weights(tricount, weights, me)
+    elif among:
         named = [_person(tricount, n, me) for n in among.split(",")]
-        people = list({m.uuid: m for m in named}.values())
+        people = [(m, 1) for m in {m.uuid: m for m in named}.values()]
     else:
-        people = [m for _, m in _members(tricount)]
+        people = [(m, 1) for _, m in _members(tricount)]
     # The payer covers any cent that can't be split.
-    people.sort(key=lambda m: m.uuid != payer.uuid)
-    shares = split_evenly(total, people)
+    people.sort(key=lambda person: person[0].uuid != payer.uuid)
+    shares = split(total, people)
     description = " ".join(what)
     before = balances(tricount)
     with _working("Adding"):
-        entry = api.create_transaction_custom_split(
+        id = api.create_transaction_custom_split(
             tricount,
             description,
             float(total),
@@ -265,19 +353,17 @@ def add(
             category=kind,
             date=day,
         )
-    state.added.append({"token": token, "id": entry, "description": description})
-    state.save()
+    _remember(state, tricount, id, description)
 
-    def called(member: Member) -> str:
-        return "you" if me and member.uuid == me.uuid else render.clean(member.display_name)
-
-    if among:
-        split = "for " + ", ".join(called(m) for m in people)
+    if weights:
+        divided = ", ".join(f"{_called(m, me)} {money(s, currency)}" for m, s in shares)
+    elif among:
+        divided = "for " + ", ".join(_called(m, me) for m, _ in shares)
     else:
-        split = f"split {len(people)} ways" if len(people) > 1 else "not split"
+        divided = f"split {len(shares)} ways" if len(shares) > 1 else "not split"
     place = f" in {render.clean(tricount.title)}" if where else ""
     render.done(
-        f"{render.clean(description)} · {money(total, currency)} · paid by {called(payer)}, {split}{place}"
+        f"{render.clean(description)} · {money(total, currency)} · paid by {_called(payer, me)}, {divided}{place}"
     )
     if me:
         mine = before.get(me.uuid, Decimal(0))
@@ -290,25 +376,297 @@ def add(
 
 @app.command()
 def undo() -> None:
-    """Remove the last expense you added here."""
+    """Remove the last expense or payment you added here."""
     state = State.load()
     if not state.added:
-        raise CliError("Nothing to undo", "Only expenses added with this command can be undone.")
+        raise CliError("Nothing to undo", "Only what you add with this command can be undone.")
     last = state.added[-1]
     with _working("Removing"):
         api = connect()
         tricount = api.get_tricount(last["token"])
-        entry = next((t for t in tricount.transactions if t.id == last["id"]), None)
-        if entry:
+        found = next((t for t in tricount.transactions if t.id == last["id"]), None)
+        if found:
             api.delete_transaction(tricount, last["id"])
     state.added.pop()
     state.save()
-    name = render.clean(entry.description if entry else last["description"])
+    name = render.clean(found.description if found else last["description"])
     title = render.clean(tricount.title)
-    if entry:
+    if found:
         render.done(f"Removed {name} from {title}")
     else:
         render.note(f"{name} was already gone from {title}")
+
+
+@app.command()
+def log(
+    by: Annotated[
+        Optional[str], typer.Option(metavar="NAME", help="Only what this member paid.")
+    ] = None,
+    since: Annotated[
+        Optional[str], typer.Option(metavar="DAY", help="From this day on, like monday.")
+    ] = None,
+    everything: Annotated[bool, typer.Option("--all", "-a", help="More than the last 20.")] = False,
+    where: In = None,
+    as_json: Json = False,
+) -> None:
+    """List expenses and payments, newest first."""
+    state = State.load()
+    start = parse_day(since, datetime.now()).strftime("%Y-%m-%d") if since else ""
+    _, tricount = _open(state, where)
+    entries = [t for t in active(tricount) if t.date[:10] >= start]
+    if by:
+        payer, _ = _payer(state, tricount, by)
+        entries = [t for t in entries if t.membership_uuid_owner == payer.uuid]
+    if as_json:
+        print_json([entry(tricount, t) for t in entries])
+    elif not render.pretty():
+        rows = [entry(tricount, t) for t in entries]
+        fields = ("id", "date", "type", "description", "amount", "currency", "by", "category")
+        print_rows([row[f] for f in fields] for row in rows)
+    elif entries:
+        render.log(tricount, entries if everything else entries[:20], len(entries))
+    else:
+        render.note("Nothing found" if by or since else "Nothing here yet")
+
+
+@app.command("settle")
+def settle_up(where: In = None, as_json: Json = False) -> None:
+    """Show who should pay whom. Changes nothing."""
+    state = State.load()
+    _, tricount = _open(state, where)
+    plan = settle(balances(tricount))
+    names = {m.uuid: m.display_name for m in tricount.members}
+    rows = [(names.get(a, a), names.get(b, b), plain(v)) for a, b, v in plan]
+    me = _me(state, tricount)
+    if as_json:
+        print_json(
+            [{"from": a, "to": b, "amount": v, "currency": tricount.currency} for a, b, v in rows]
+        )
+    elif not render.pretty():
+        print_rows((*row, tricount.currency) for row in rows)
+    elif plan:
+        render.payments(tricount, plan, me.uuid if me else None)
+        render.note("Paid someone? Record it with: tricount pay NAME AMOUNT")
+    else:
+        render.done("Everybody is settled up")
+
+
+@app.command()
+def pay(
+    to: Annotated[str, typer.Argument(metavar="NAME", help="Who got the money.")],
+    amount: Annotated[str, typer.Argument(metavar="AMOUNT", help="How much, like 42.50.")],
+    by: Annotated[
+        Optional[str], typer.Option(metavar="NAME", help="Who paid. Default: you.")
+    ] = None,
+    on: On = None,
+    where: In = None,
+) -> None:
+    """Record that you paid someone back. Moves no money."""
+    state = State.load()
+    day = parse_day(on, datetime.now())
+    api, tricount = _open(state, where, change=True)
+    currency = tricount.currency
+    total = parse_amount(amount, currency)
+    payer, me = _payer(state, tricount, by)
+    receiver = _person(tricount, to, me)
+    if receiver.uuid == payer.uuid:
+        raise CliError("The payer and the receiver are the same person")
+    before = balances(tricount)
+    with _working("Recording"):
+        id = api.create_reimbursement(tricount, payer, receiver, float(total), date=day)
+    name = render.clean(receiver.display_name)
+    _remember(state, tricount, id, f"payment to {name}")
+    who = _called(payer, me)
+    render.done(f"{who[0].upper()}{who[1:]} paid {_called(receiver, me)} {money(total, currency)}")
+    if me:
+        mine = before.get(me.uuid, Decimal(0))
+        mine += total if payer.uuid == me.uuid else -total if receiver.uuid == me.uuid else 0
+        render.note(f"{render.position(mine, currency)} · undo with: tricount undo")
+    else:
+        render.note("Undo with: tricount undo")
+
+
+@app.command("list")
+def list_all(as_json: Json = False) -> None:
+    """List your tricounts."""
+    state = State.load()
+    with _working("Loading"):
+        joined = connect().list_tricounts()
+    joined.sort(key=lambda t: (t.is_archived, t.title.casefold()))
+    fields = ("token", "title", "currency", "members", "archived", "current")
+    rows = [
+        (
+            t.public_identifier_token,
+            t.title,
+            t.currency,
+            len(_members(t)),
+            t.is_archived,
+            t.public_identifier_token == state.current,
+        )
+        for t in joined
+    ]
+    if as_json:
+        print_json([dict(zip(fields, row, strict=True)) for row in rows])
+    elif not render.pretty():
+        print_rows(rows)
+    elif joined:
+        render.tricounts(joined, state.current)
+    else:
+        render.note("No tricounts yet. Start with: tricount join LINK")
+
+
+@app.command()
+def new(
+    title: Annotated[list[str], typer.Argument(metavar="TITLE", help="No quotes needed.")],
+    currency: Annotated[
+        str, typer.Option("--currency", "-c", metavar="CODE", help="Like EUR or JPY.")
+    ],
+    name: Annotated[str, typer.Option("--as", metavar="NAME", help="Your name in it.")],
+    others: Annotated[
+        Optional[str], typer.Option("--with", metavar="NAMES", help="Everybody else: bob,chloé.")
+    ] = None,
+) -> None:
+    """Create a tricount and make it the current one."""
+    state = State.load()
+    code = currency.strip().upper()
+    if not (len(code) == 3 and code.isascii() and code.isalpha()):
+        raise CliError(f'"{currency}" is not a currency code', "Use three letters, like EUR")
+    names = _new_names([name, *(others.split(",") if others else [])], [])
+    with _working("Creating"):
+        api = connect()
+        id = api.create_tricount(" ".join(title), code)
+        tricount = api.get_tricount_by_id(id)
+        api.rename_member(tricount, tricount.members[0], names[0])
+        if names[1:]:
+            api.add_members(api.get_tricount_by_id(id), names[1:])
+    token = tricount.public_identifier_token
+    state.current = token
+    state.me[token] = tricount.members[0].uuid
+    state.save()
+    render.done(f"Created {render.clean(tricount.title)} · {code} · {', '.join(names)}")
+    render.note(f"Share it: https://tricount.com/{token}")
+
+
+@app.command()
+def export(
+    file: Annotated[
+        Path, typer.Argument(metavar="FILE", help="Ending in .csv or .json, or - to print CSV.")
+    ],
+    force: Annotated[bool, typer.Option("--force", "-f", help="Replace an existing file.")] = False,
+    where: In = None,
+) -> None:
+    """Save everything to a CSV or JSON file."""
+    kind = ".csv" if str(file) == "-" else file.suffix.lower()
+    if kind not in {".csv", ".json"}:
+        raise CliError(f"Can't tell the format of {file}", "Name it .csv or .json")
+    if file.exists() and not force:
+        raise CliError(f"{file} already exists", "Replace it with: --force")
+    _, tricount = _open(State.load(), where)
+    text = to_csv(tricount) if kind == ".csv" else to_json(tricount)
+    if str(file) == "-":
+        print(text, end="")
+        return
+    # Excel needs the byte order mark to read accents; "x" never replaces a file.
+    encoding = "utf-8-sig" if kind == ".csv" else "utf-8"
+    with open(file, "w" if force else "x", encoding=encoding, newline="") as f:
+        f.write(text)
+    render.done(f"Saved {len(active(tricount))} entries to {file}")
+
+
+@app.command()
+def leave(
+    name: Annotated[str, typer.Argument(metavar="NAME", help="Its name, or part of it.")],
+) -> None:
+    """Take a tricount off your list. Others keep it, and you can join again."""
+    state = State.load()
+    with _working("Loading"):
+        api = connect()
+        tricount = api.get_tricount(_pick_tricount(api, name))
+        api.leave_tricount(tricount)
+    token = tricount.public_identifier_token
+    state.me.pop(token, None)
+    if state.current == token:
+        state.current = None
+    state.save()
+    render.done(f"Left {render.clean(tricount.title)}")
+    render.note(f"Join again with: tricount join {token}")
+
+
+def _new_names(names: Sequence[str], taken: Sequence[str]) -> list[str]:
+    result = [render.clean(n) for n in names]
+    seen = {n.casefold() for n in taken}
+    for n in result:
+        if not n:
+            raise CliError("A name is empty")
+        if n.casefold() in seen:
+            raise CliError(f"There is already a {n}")
+        seen.add(n.casefold())
+    return result
+
+
+def _active_only(tricount: Tricount) -> Tricount:
+    """The library sends every member back as active, which would revive removed ones."""
+    return replace(tricount, members=[m for _, m in _members(tricount)])
+
+
+@members.command("add")
+def member_add(
+    names: Annotated[list[str], typer.Argument(metavar="NAME", help="One or more names.")],
+    where: In = None,
+) -> None:
+    """Add members."""
+    api, tricount = _open(State.load(), where, change=True)
+    added = _new_names(names, [n for n, _ in _members(tricount)])
+    with _working("Adding"):
+        api.add_members(_active_only(tricount), added)
+    render.done(f"Added {', '.join(added)} to {render.clean(tricount.title)}")
+
+
+@members.command("rename")
+def member_rename(
+    name: Annotated[str, typer.Argument(metavar="NAME")],
+    to: Annotated[str, typer.Argument(metavar="NEW")],
+    where: In = None,
+) -> None:
+    """Rename a member."""
+    state = State.load()
+    api, tricount = _open(state, where, change=True)
+    member = _person(tricount, name, _me(state, tricount))
+    others = [n for n, m in _members(tricount) if m.uuid != member.uuid]
+    new_name = _new_names([to], others)[0]
+    with _working("Renaming"):
+        api.rename_member(_active_only(tricount), member, new_name)
+    render.done(f"{render.clean(member.display_name)} is now {new_name}")
+
+
+@members.command("remove")
+def member_remove(
+    name: Annotated[str, typer.Argument(metavar="NAME")],
+    where: In = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask first.")] = False,
+) -> None:
+    """Remove a member who has no expenses."""
+    state = State.load()
+    api, tricount = _open(state, where, change=True)
+    member = _person(tricount, name, _me(state, tricount))
+    who, title = render.clean(member.display_name), render.clean(tricount.title)
+    used = sum(
+        t.membership_uuid_owner == member.uuid
+        or any(a.membership_uuid == member.uuid and Decimal(a.amount.value) for a in t.allocations)
+        for t in active(tricount)
+    )
+    if used:  # Tricount answers OK to this, but keeps the member
+        raise CliError(
+            f"{who} is part of {used} {'entry' if used == 1 else 'entries'} in {title}",
+            "Tricount only removes members who have none.",
+        )
+    _confirm(f"Remove {who} from {title} for everybody?", yes)
+    with _working("Removing"):
+        api.delete_member(_active_only(tricount), member)
+        left = api.get_tricount(tricount.public_identifier_token).get_member_by_uuid(member.uuid)
+    if left and left.status == "ACTIVE":
+        raise CliError(f"Tricount kept {who} in {title}")
+    render.done(f"Removed {who} from {title}")
 
 
 def _explain(e: Exception) -> tuple[str, str | None]:

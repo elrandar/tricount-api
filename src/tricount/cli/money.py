@@ -37,14 +37,38 @@ def parse_amount(text: str, currency: str) -> Decimal:
     return amount.quantize(unit)
 
 
-def split_evenly(amount: Decimal, people: Sequence[T]) -> list[tuple[T, Decimal]]:
-    """Split into shares that add up exactly; the first people pay any extra cent."""
+def exact(value: str, currency: str) -> Decimal:
+    """An amount from Tricount, rounded to what the currency has."""
+    return Decimal(value).quantize(Decimal(1).scaleb(-_decimals(currency)))
+
+
+def split(amount: Decimal, people: Sequence[tuple[T, int]]) -> list[tuple[T, Decimal]]:
+    """Split by weight into shares that add up exactly; the first people pay any extra cent."""
     exponent = amount.as_tuple().exponent
     assert isinstance(exponent, int)
-    share, extra = divmod(int(amount.scaleb(-exponent)), len(people))
+    units, weights = int(amount.scaleb(-exponent)), sum(weight for _, weight in people)
+    shares = [units * weight // weights for _, weight in people]
+    extra = units - sum(shares)
     return [
-        (person, Decimal(share + (i < extra)).scaleb(exponent)) for i, person in enumerate(people)
+        (person, Decimal(share + (i < extra)).scaleb(exponent))
+        for i, ((person, _), share) in enumerate(zip(people, shares, strict=True))
     ]
+
+
+def settle(values: dict[str, Decimal]) -> list[tuple[str, str, Decimal]]:
+    """Few payments that clear all debts: (from, to, amount)."""
+    owes = sorted(((-v, u) for u, v in values.items() if v < 0), reverse=True)
+    owed = sorted(((v, u) for u, v in values.items() if v > 0), reverse=True)
+    payments = []
+    while owes and owed:
+        (debt, payer), (credit, receiver) = owes.pop(0), owed.pop(0)
+        paid = min(debt, credit)
+        payments.append((payer, receiver, paid))
+        if debt > paid:
+            owes = sorted([*owes, (debt - paid, payer)], reverse=True)
+        if credit > paid:
+            owed = sorted([*owed, (credit - paid, receiver)], reverse=True)
+    return payments
 
 
 def balances(tricount: Tricount) -> dict[str, Decimal]:

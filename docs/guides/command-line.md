@@ -16,6 +16,8 @@ uv tool install "tricount-api[cli]"
 tricount join https://tricount.com/tABC123xyz   # asks which member you are
 tricount                                        # balances and latest expenses
 tricount use                                    # switch to another tricount
+tricount list                                   # all your tricounts
+tricount new Ski trip -c EUR --as Alex --with Bob,Chloé
 ```
 
 ## Add an expense
@@ -23,6 +25,7 @@ tricount use                                    # switch to another tricount
 ```bash
 tricount add 42.50 Dinner
 tricount add 42.50 Dinner --by bob --for alex,bob
+tricount add 90 Hotel --split alex:2,bob:1
 tricount add 9 Taxi -c transport --on yesterday
 tricount add 12 Coffee --in home                # another tricount, just this once
 tricount undo                                   # remove the last one you added
@@ -31,20 +34,49 @@ tricount undo                                   # remove the last one you added
 You pay and everybody shares equally unless you say otherwise. Names can be
 shortened as long as they are unambiguous, and `me` is you.
 
+## Look back and settle up
+
+```bash
+tricount log --by bob --since monday
+tricount settle                                 # who should pay whom; changes nothing
+tricount pay bob 14.40                          # record that you paid Bob back
+tricount export trip.csv                        # or trip.json
+```
+
+## Manage members
+
+```bash
+tricount member add Dan Eve
+tricount member rename dan Daniel
+tricount member remove eve
+tricount leave ski                              # only takes it off your list
+```
+
+These member changes are seen by everybody. Tricount only removes members who
+aren't part of any expense or payment.
+
 ## Use it in scripts
 
 A command only asks a question when something is missing and a terminal is
-attached. Otherwise it stops with an error and exit code 1, so it never hangs.
-Give everything up front:
+attached. Otherwise it stops with an error and a non-zero exit code, so it never
+hangs. Give everything up front:
 
 ```bash
 tricount join https://tricount.com/tABC123xyz --as alex
-tricount use tokyo --as alex
 tricount add 42.50 Dinner --in tokyo --by alex
+tricount member remove eve --yes
 ```
 
-Results go to standard output, errors and progress to standard error. Colours are
-off when the output isn't a terminal, or when `NO_COLOR` is set.
+`tricount`, `log`, `settle` and `list` print tab-separated values when the output
+isn't a terminal, and JSON with `--json`:
+
+```bash
+tricount log | cut -f 4,5
+tricount settle --json | jq '.[] | select(.from == "Alex")'
+```
+
+Results go to standard output, errors and progress to standard error. `NO_COLOR`
+turns colours off.
 
 ## Files
 

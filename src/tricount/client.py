@@ -991,8 +991,8 @@ class TricountAPI:
         """
         Delete a member from a tricount.
 
-        Note: Members with existing transactions cannot be fully deleted;
-        they will be marked as DELETED but remain in the data.
+        Note: The API ignores this for members who are part of a transaction:
+        it answers HTTP 200, but they stay in the tricount.
 
         Args:
             tricount: The tricount containing the member

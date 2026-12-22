@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
 
 from rich.cells import cell_len
@@ -32,6 +34,11 @@ EMOJI = {
     "SHOPPING": "👜",
     "TRANSPORT": "🚕",
 }
+
+
+def pretty() -> bool:
+    """Whether a person is reading, rather than a file or another program."""
+    return stdout().is_terminal
 
 
 def stdout() -> Console:
@@ -101,16 +108,15 @@ def _balances(tricount: Tricount, me: str | None) -> Table:
     return table
 
 
-def _latest(tricount: Tricount) -> Table:
+def _entries(tricount: Tricount, entries: Sequence[Transaction]) -> Table:
     names = {m.uuid: clean(m.display_name) for m in tricount.members}
-    active = [t for t in tricount.transactions if t.status == TransactionStatus.ACTIVE]
     table = Table.grid(padding=(0, 2))
     table.add_column(style="dim", justify="right", no_wrap=True)
     table.add_column(width=2, no_wrap=True)
     table.add_column(max_width=32, no_wrap=True, overflow="ellipsis")
     table.add_column(justify="right", no_wrap=True)
     table.add_column(style="dim", max_width=30, no_wrap=True, overflow="ellipsis")
-    for tx in sorted(active, key=lambda t: (t.date, t.id or 0), reverse=True)[:LATEST]:
+    for tx in entries:
         who = names.get(tx.membership_uuid_owner, "?")
         sign = ""
         if tx.transaction_type == TransactionType.INCOME:
@@ -119,7 +125,7 @@ def _latest(tricount: Tricount) -> Table:
             to = [a.membership_uuid for a in tx.allocations if Decimal(a.amount.value)]
             who = f"{who} → {', '.join(names.get(u, '?') for u in to)}"
         table.add_row(
-            _day(tx.date),
+            day(tx.date),
             _emoji(tx),
             Text(clean(tx.description)),
             sign + number(Decimal(tx.amount.value), tricount.currency),
@@ -128,15 +134,63 @@ def _latest(tricount: Tricount) -> Table:
     return table
 
 
-def _day(date: str) -> str:
+def day(date: str) -> str:
     months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
     try:
-        return f"{int(date[8:10])} {months[int(date[5:7]) - 1]}"
+        text = f"{int(date[8:10])} {months[int(date[5:7]) - 1]}"
+        return text if date[:4] == str(datetime.now().year) else f"{text} {date[:4]}"
     except (ValueError, IndexError):
         return date[:10]
 
 
-def overview(tricount: Tricount, me: str | None) -> None:
+def _table(table: Table) -> None:
+    stdout().print(Padding(table, (0, 2)))
+
+
+def log(tricount: Tricount, entries: Sequence[Transaction], found: int) -> None:
+    _table(_entries(tricount, entries))
+    if len(entries) < found:
+        note(f"{len(entries)} of {found} · see them all with: --all")
+
+
+def tricounts(joined: Sequence[Tricount], current: str | None) -> None:
+    table = Table.grid(padding=(0, 2))
+    table.add_column(width=1, style=ACCENT)
+    table.add_column(max_width=40, no_wrap=True, overflow="ellipsis")
+    table.add_column(no_wrap=True)
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column(style="dim", no_wrap=True)
+    for t in joined:
+        here = t.public_identifier_token == current
+        people = sum(m.status == "ACTIVE" for m in t.members)
+        table.add_row(
+            "●" if here else "",
+            Text(clean(t.title), style="bold" if here else ""),
+            t.currency,
+            f"{people} member{'' if people == 1 else 's'}",
+            "archived" if t.is_archived else "",
+        )
+    stdout().print(table)
+
+
+def payments(tricount: Tricount, plan: Sequence[tuple[str, str, Decimal]], me: str | None) -> None:
+    names = {m.uuid: clean(m.display_name) for m in tricount.members}
+    table = Table.grid(padding=(0, 2))
+    table.add_column(max_width=24, no_wrap=True, overflow="ellipsis")
+    table.add_column(style="dim")
+    table.add_column(max_width=24, no_wrap=True, overflow="ellipsis")
+    table.add_column(justify="right", no_wrap=True)
+    for payer, receiver, amount in plan:
+        table.add_row(
+            Text(names.get(payer, "Former member"), style="bold" if payer == me else ""),
+            "→",
+            Text(names.get(receiver, "Former member"), style="bold" if receiver == me else ""),
+            money(amount, tricount.currency),
+        )
+    _table(table)
+
+
+def overview(tricount: Tricount, me: str | None, entries: Sequence[Transaction]) -> None:
     console = stdout()
     expenses = [
         Decimal(t.amount.value)
@@ -157,8 +211,8 @@ def overview(tricount: Tricount, me: str | None) -> None:
     console.print()
     console.print(Padding(_balances(tricount, me), (0, 2)))
     console.print()
-    if any(t.status == TransactionStatus.ACTIVE for t in tricount.transactions):
-        console.print(Padding(_latest(tricount), (0, 2)))
+    if entries:
+        _table(_entries(tricount, entries[:LATEST]))
     else:
         note("Nothing here yet. Add the first expense: tricount add 42.50 Dinner")
     console.print()
