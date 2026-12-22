@@ -1,6 +1,7 @@
 # Tricount API Documentation
 
 Reverse-engineered from the bunq Tricount Android app (v13.1.2, decompiled with jadx).
+Most endpoints were last checked against the live API on December 22, 2026, identifying as app version 14.10.1.
 
 ## Key Discovery
 
@@ -149,13 +150,29 @@ transactions as any member.
 }
 ```
 
-**Response:** Returns all synced tricounts with full data (same format as GET /registry).
+**Response:** Full data for your synced tricounts. Unlike `GET /registry`, they are
+grouped in one `RegistrySynchronization` object and not wrapped in `{"Registry": ...}`:
+```json
+{
+  "Response": [
+    {
+      "RegistrySynchronization": {
+        "all_registry_active": [
+          { "id": 123, "title": "...", "memberships": [...], ... }
+        ],
+        "all_registry_archived": []
+      }
+    }
+  ]
+}
+```
 
 **Notes:**
 - Anyone with a sharing link can sync and modify the tricount
 - The bot/client doesn't need to be added as a member
 - You can sync multiple tricounts at once by adding multiple tokens to `all_registry_active`
 - When joining, you're **auto-linked to the first member** (lowest ID) via `membership_uuid_active`
+- If called with empty arrays, returns all your tricounts
 - Use `all_registry_deleted` to leave a tricount (remove from your synced list)
 
 ---
@@ -189,7 +206,7 @@ Delete a tricount permanently.
 **Response:**
 ```json
 {
-  "Response": [{ "Id": { "id": 104488759 } }]
+  "Response": []
 }
 ```
 
@@ -277,13 +294,13 @@ This sets which member "you are" in the tricount. The Tricount app uses this to 
 - `title` + `emoji` can be updated together
 - `description` returns 200 but does NOT persist (set at creation only, like `currency`)
 - `currency` is rejected as "superfluous" on PUT (set at creation only)
-- **To rename members**: Send the full `memberships` array with `alias.name` set for each member
+- **To rename members**: Rename one with `PUT .../registry-membership/{membershipId}`, or send the full `memberships` array with `alias.name` set for each member
 - **To delete members**: Include their IDs in `deleted_membership_ids` and omit them from `memberships`
 - **To archive**: Set `status` to `READ_ONLY`
 - **To link to a member**: Set `membership_uuid_active` to the member's UUID
 - **Unlinking is not supported**: Once linked, you can only switch to another member
 
-**Categories observed:** `GENERAL`, `OTHER`, `TRAVEL`, `FOOD_AND_DRINK`, `TRANSPORT`, `SHOPPING`, `ENTERTAINMENT`, `GROCERIES`
+**Tricount categories:** `GENERAL`, `TRIP`, `SHARED_HOUSE`, `COUPLE`, `EVENT`, `PROJECT`, `OTHER`. Any other value returns HTTP 400 "Invalid category". These are not the transaction categories listed under `registry-entry`.
 
 ### GET /v1/user/{userId}/registry/{registryId}/registry-membership
 
@@ -311,7 +328,7 @@ List all memberships for a tricount.
 
 ### PUT /v1/user/{userId}/registry/{registryId}/registry-membership/{membershipId}
 
-Update membership settings (card auto-add, etc).
+Update a single membership, for example to rename a member.
 
 **Request Body:**
 ```json
@@ -338,7 +355,7 @@ Update membership settings (card auto-add, etc).
 }
 ```
 
-**Warning:** This endpoint returns 200 success but **does not persist member name changes**. To rename members, use `PUT /registry/{registryId}` with the full `memberships` array instead (see above).
+To rename several members in one request, use `PUT /registry/{registryId}` with the full `memberships` array instead (see above).
 
 ### POST /v1/user/{userId}/registry/{registryId}/registry-entry
 
@@ -541,7 +558,7 @@ Edit an existing transaction.
 ```
 
 **Notes:**
-- All fields in the request body are required (not a partial update)
+- Partial updates work: fields you leave out keep their value (checked by sending only `description`)
 - The transaction ID in the URL must match an existing transaction
 - Category and category_custom are optional
 
@@ -554,7 +571,7 @@ Delete a transaction.
 **Response:**
 ```json
 {
-  "Response": [{ "Id": { "id": 123456789 } }]
+  "Response": []
 }
 ```
 
@@ -589,6 +606,10 @@ List all gallery attachments for a tricount.
   "Response": [
     {
       "RegistryGalleryAttachment": {
+        "uuid": "<gallery-attachment-uuid>",
+        "created": "2026-12-22 10:18:25.454201",
+        "updated": "2026-12-22 10:18:27.519033",
+        "user_id": 79290957,
         "attachment": {
           "id": 12345,
           "uuid": "abc123-...",
@@ -623,14 +644,14 @@ Upload an image to the tricount gallery.
 
 ### DELETE /v1/user/{userId}/registry/{registryId}/gallery-attachment/{uuid}
 
-Delete a gallery attachment.
+Delete a gallery attachment. `{uuid}` is the outer `RegistryGalleryAttachment.uuid`, the one used in the upload URL.
 
 **Request:** No body required.
 
 **Response:**
 ```json
 {
-  "Response": [{ "Id": { "id": 12345 } }]
+  "Response": []
 }
 ```
 
@@ -695,44 +716,6 @@ Get exchange rates from a source currency.
 - Returns rates for converting from the source currency to all supported currencies
 - Rate is: 1 source_currency = rate × target_currency
 
-### POST /v1/user/{userId}/registry-synchronization
-
-Synchronize multiple tricounts in a single request.
-
-**Request Body:**
-```json
-{
-  "all_registry_active": [
-    { "public_identifier_token": "tABC123..." }
-  ],
-  "all_registry_archived": [
-    { "public_identifier_token": "tXYZ789..." }
-  ],
-  "all_registry_deleted": []
-}
-```
-
-**Response:**
-```json
-{
-  "Response": [
-    {
-      "RegistrySynchronization": {
-        "all_registry_active": [
-          { "id": 123, "title": "...", "memberships": [...], ... }
-        ],
-        "all_registry_archived": []
-      }
-    }
-  ]
-}
-```
-
-**Notes:**
-- Returns full registry data (not wrapped in `{"Registry": ...}`)
-- Efficiently fetches multiple tricounts in one request
-- If called with empty arrays, returns all user's tricounts
-
 ---
 
 ## Data Structures
@@ -750,7 +733,11 @@ Synchronize multiple tricounts in a single request.
 | `category` | string | Category enum |
 | `status` | string | `READ_WRITE` (active) or `READ_ONLY` (archived) |
 | `created` | string | Datetime `YYYY-MM-DD HH:MM:SS.ffffff` |
+| `updated` | string | Datetime of the last update |
+| `last_activity_timestamp` | string | Datetime of the last activity |
 | `public_identifier_token` | string | The shareable key (from URL) |
+| `membership_uuid_active` | string | UUID of the member your account is linked to |
+| `setting` | object/null | Tricount settings (`null` in the tricount checked) |
 | `memberships` | array | List of members |
 | `all_registry_entry` | array | List of transactions |
 | `all_registry_gallery_attachment` | array | Gallery images |
@@ -782,6 +769,7 @@ Synchronize multiple tricounts in a single request.
 | `membership_owned` | object | Who paid (membership object) |
 | `allocations` | array | How the expense is split |
 | `category` | string | Expense category |
+| `category_custom` | string | Custom category label with emoji, when `category` is `OTHER` |
 | `attachment` | array | Receipts/attachments |
 
 ### Allocation
@@ -890,7 +878,7 @@ session.put(f"https://api.tricount.bunq.com/v1/user/{user_id}/registry/{registry
     ]
 })
 
-# Rename members (must update via registry endpoint with full membership list)
+# Rename members (registry endpoint with the full membership list)
 memberships = []
 for m in registry["memberships"]:
     for key, mdata in m.items():
