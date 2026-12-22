@@ -857,20 +857,16 @@ class TricountAPI:
 
     def update_tricount_description(self, tricount: Tricount, description: str) -> None:
         """
-        Update tricount description.
+        Not supported by the Tricount API: always raises NotImplementedError.
 
-        Note: Description must be updated separately from other fields.
-
-        Args:
-            tricount: The tricount to update
-            description: New description text
+        The API answers such an update with HTTP 200 but keeps the old
+        description. Set it when creating the tricount instead.
         """
-        self._ensure_authenticated()
-        resp = self.session.put(
-            f"{BASE_URL}/v1/user/{self.user_id}/registry/{tricount.id}",
-            json={"description": description},
+        raise NotImplementedError(
+            "Tricount does not support changing a tricount's description: the API "
+            "accepts the request but ignores it. Pass description= to "
+            "create_tricount() instead."
         )
-        resp.raise_for_status()
 
     def archive_tricount(self, tricount: Tricount) -> None:
         """
@@ -1895,25 +1891,15 @@ class TricountAPI:
 
     def create_settlement(self, tricount: Tricount) -> int:
         """
-        Create a settlement for a tricount.
+        Not supported by the Tricount API: always raises NotImplementedError.
 
-        This calculates who owes whom based on all transactions and creates
-        a settlement record. The settlement shows the optimal payment flow
-        to settle all debts.
-
-        Args:
-            tricount: The tricount to settle
-
-        Returns:
-            The ID of the created settlement
+        The settlement endpoint returns HTTP 404 "Route not found". Use
+        get_balances() to see who owes what.
         """
-        self._ensure_authenticated()
-        resp = self.session.post(
-            f"{BASE_URL}/v1/user/{self.user_id}/registry/{tricount.id}/registry-settlement",
-            json={},
+        raise NotImplementedError(
+            "Tricount does not support creating settlements: the API endpoint "
+            "returns HTTP 404. Use get_balances() to see who owes what."
         )
-        resp.raise_for_status()
-        return _extract_id(resp.json())
 
     def get_settlement(self, tricount: Tricount, settlement_id: int) -> Settlement:
         """

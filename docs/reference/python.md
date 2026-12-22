@@ -140,4 +140,7 @@ to see.
 
 - A tricount's `description` and `currency` can only be set at creation.
 - Members with expenses can't be fully deleted; they become `DELETED`.
-- The settlement endpoints may need a bunq bank account and return 404 otherwise.
+- `create_settlement()` raises `NotImplementedError`: the API endpoint returns 404. Use
+  `get_balances()` to see who owes what.
+- `update_tricount_description()` raises `NotImplementedError`: the API ignores the change.
+  Set the description in `create_tricount()`.
