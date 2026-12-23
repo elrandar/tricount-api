@@ -139,7 +139,7 @@ to see.
 ## Known limitations
 
 - A tricount's `description` and `currency` can only be set at creation.
-- Members with expenses can't be fully deleted; they become `DELETED`.
+- Members who are part of a transaction can't be deleted: the API answers 200 but keeps them.
 - `create_settlement()` raises `NotImplementedError`: the API endpoint returns 404. Use
   `get_balances()` to see who owes what.
 - `update_tricount_description()` raises `NotImplementedError`: the API ignores the change.

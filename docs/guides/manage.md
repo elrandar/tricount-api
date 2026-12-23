@@ -23,18 +23,17 @@ your account and you can edit it. You are linked to the first member.
 The link only decides whose balance the app shows as "yours". You can add expenses
 for any member either way, and once linked you can switch members but not unlink.
 
-!!! warning "Switching renames the member you leave"
-
-    When you switch with `link_to_member()`, Tricount renames the member you were
-    linked to "tricount participant", for everyone in the tricount. Give the name
-    back right after, with the tricount you fetched before switching:
-
 ```python
-previous = tricount.linked_member
+print(tricount.linked_member.display_name)
 
 client.link_to_member(tricount, bob)
-client.rename_member(tricount, previous, previous.display_name)
 ```
+
+!!! warning "Before 0.2.0"
+
+    In older versions, `link_to_member()` renames the member you were linked to
+    before to "tricount participant", for everyone in the tricount. Upgrade, or give
+    the name back with `rename_member()`.
 
 ## Create and list tricounts
 
@@ -76,8 +75,8 @@ client.rename_member(tricount, alice, "Alice Smith")
 client.delete_member(tricount, alice)
 ```
 
-A member who has expenses can't be removed completely: they are marked `DELETED`
-and stay in the data.
+A member who is part of an expense or payment can't be removed: the API answers
+without an error, but keeps them in the tricount.
 
 ## Fetch several tricounts at once
 

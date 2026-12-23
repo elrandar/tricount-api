@@ -64,6 +64,18 @@ client.create_transaction(
 See the [getting started guide](https://elrandar.github.io/tricount-api/getting-started/)
 for credentials and more examples.
 
+## Command line
+
+```bash
+uv tool install "tricount-api[cli]"
+
+tricount join https://tricount.com/tABC123xyz
+tricount add 42.50 Dinner
+tricount
+```
+
+See the [command line guide](https://elrandar.github.io/tricount-api/guides/command-line/).
+
 ## "Please update your app" (HTTP 422)
 
 The client identifies itself as the official Android app, and Tricount rejects

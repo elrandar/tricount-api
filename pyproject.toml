@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tricount-api"
-version = "0.1.6"
+version = "0.2.0"
 description = "Unofficial Tricount API client for Python: read, export, back up and automate your tricounts"
 readme = "README.md"
 license = "MIT"
@@ -43,7 +43,15 @@ dependencies = [
     "cryptography>=40.0.0",
 ]
 
+[project.scripts]
+tricount = "tricount.cli:main"
+
 [project.optional-dependencies]
+cli = [
+    "typer>=0.15",
+    "rich>=13.8",
+    "questionary>=2.0",
+]
 dev = [
     "pytest>=7.0.0",
     "ruff>=0.1.0",
@@ -103,6 +111,7 @@ python_functions = ["test_*"]
 
 [dependency-groups]
 dev = [
+    "pytest>=7.0.0",
     "mypy>=1.20.0",
     "types-requests>=2.33.0.20260402",
 ]
