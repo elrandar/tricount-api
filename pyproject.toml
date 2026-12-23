@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tricount-api"
-version = "0.1.6"
+version = "0.2.0"
 description = "Unofficial Tricount API client for Python: read, export, back up and automate your tricounts"
 readme = "README.md"
 license = "MIT"
