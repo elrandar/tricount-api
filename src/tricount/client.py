@@ -1034,18 +1034,37 @@ class TricountAPI:
         This makes you "become" that member in the tricount. The Tricount app
         uses this to identify which member you are when you open a shared tricount.
 
-        Warning: Tricount renames the member you were linked to before (the first
-        member, after joining) to "tricount participant", for everyone. Call
-        rename_member() afterwards to give the name back.
+        Other members keep their names. (On its own, the API call would rename the
+        member you were linked to before to "tricount participant", for everyone.)
 
         Args:
             tricount: The tricount to update
             member: The member to link your account to
         """
         self._ensure_authenticated()
+
+        # Sending the names along stops Tricount from resetting the previous
+        # member's. They are read again first: an outdated copy would undo
+        # changes other people made in the meantime.
+        current = self.get_tricount_by_id(tricount.id)
+        memberships = [
+            {
+                "uuid": m.uuid,
+                "status": m.status,
+                "auto_add_card_transaction": "",
+                "setting": None,
+                "alias": {
+                    "type": "UUID",
+                    "value": m.uuid,
+                    "name": m.display_name,
+                },
+            }
+            for m in current.members
+        ]
+
         resp = self.session.put(
             f"{BASE_URL}/v1/user/{self.user_id}/registry/{tricount.id}",
-            json={"membership_uuid_active": member.uuid},
+            json={"membership_uuid_active": member.uuid, "memberships": memberships},
         )
         resp.raise_for_status()
 

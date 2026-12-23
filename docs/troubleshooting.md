@@ -21,7 +21,7 @@ Credentials created with an older version never saved their device token and
 cannot log in again: `authenticate()` raises `CredentialsNotReusableError`. Delete
 or move the old credentials file, let `load_client()` create a new one, and join
 your tricounts again with `join_tricount()` and their sharing tokens. You don't
-need `link_to_member()` to read or add expenses, and it can
+need `link_to_member()` to read or add expenses, and before 0.2.0 it can
 [rename a member](guides/manage.md#link-yourself-to-a-member).
 
 ## HTTP 422 "Please update your app"
