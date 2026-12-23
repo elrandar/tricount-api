@@ -16,17 +16,25 @@ tricount = client.join_tricount("tABC123xyz", fetch_full=False)
 ```
 
 Joining works like opening the sharing link in the app: the tricount is added to
-your account and you can edit it. You are linked to the first member; switch with
-`link_to_member()`:
+your account and you can edit it. You are linked to the first member.
 
-```python
-print(tricount.linked_member.display_name)
-
-client.link_to_member(tricount, bob)
-```
+### Link yourself to a member
 
 The link only decides whose balance the app shows as "yours". You can add expenses
 for any member either way, and once linked you can switch members but not unlink.
+
+!!! warning "Switching renames the member you leave"
+
+    When you switch with `link_to_member()`, Tricount renames the member you were
+    linked to "tricount participant", for everyone in the tricount. Give the name
+    back right after, with the tricount you fetched before switching:
+
+```python
+previous = tricount.linked_member
+
+client.link_to_member(tricount, bob)
+client.rename_member(tricount, previous, previous.display_name)
+```
 
 ## Create and list tricounts
 

@@ -298,6 +298,8 @@ This sets which member "you are" in the tricount. The Tricount app uses this to 
 - **To delete members**: Include their IDs in `deleted_membership_ids` and omit them from `memberships`
 - **To archive**: Set `status` to `READ_ONLY`
 - **To link to a member**: Set `membership_uuid_active` to the member's UUID
+  - ⚠️ This renames the previously linked member to `tricount participant` for everyone,
+    unless the same request also sends the full `memberships` list with the names
 - **Unlinking is not supported**: Once linked, you can only switch to another member
 
 **Tricount categories:** `GENERAL`, `TRIP`, `SHARED_HOUSE`, `COUPLE`, `EVENT`, `PROJECT`, `OTHER`. Any other value returns HTTP 400 "Invalid category". These are not the transaction categories listed under `registry-entry`.

@@ -1034,6 +1034,10 @@ class TricountAPI:
         This makes you "become" that member in the tricount. The Tricount app
         uses this to identify which member you are when you open a shared tricount.
 
+        Warning: Tricount renames the member you were linked to before (the first
+        member, after joining) to "tricount participant", for everyone. Call
+        rename_member() afterwards to give the name back.
+
         Args:
             tricount: The tricount to update
             member: The member to link your account to
