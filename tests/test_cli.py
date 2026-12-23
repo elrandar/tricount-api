@@ -1,6 +1,11 @@
+import io
 import json
+import os
 import stat
+import subprocess
 import sys
+import threading
+from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
 
@@ -98,6 +103,8 @@ class FakeAPI:
 
     def add_members(self, tricount, names):
         self.sent = [m.uuid for m in tricount.members]
+        for m in tricount.members:
+            self.rename_member(tricount, m, m.display_name)
         self.trip.members += [Member(0, n, n) for n in names]
 
     def rename_member(self, tricount, member, name):
@@ -325,16 +332,20 @@ def test_piped_output_is_tab_separated(api, cli, alex):
 
 def test_json(api, cli, alex):
     data = json.loads(cli("--json")[1])
-    assert data["me"] == "Alex" and data["balances"] == {
-        "Alex": -14400,
-        "Bob": 30000,
-        "Chloé": -15600,
-    }
+    assert data["me"] == "Alex" and data["balances"] == [
+        {"member": "a", "name": "Alex", "amount": -14400},
+        {"member": "b", "name": "Bob", "amount": 30000},
+        {"member": "c", "name": "Chloé", "amount": -15600},
+    ]
     assert json.loads(cli("settle", "--json")[1])[0]["amount"] == 15600
     assert json.loads(cli("list", "--json")[1])[0]["current"] is True
     ramen = json.loads(cli("log", "--json", "--by", "me")[1])
     assert [e["description"] for e in ramen] == ["Ramen"]
-    assert ramen[0]["shares"] == {"Alex": 1200, "Bob": 1200, "Chloé": 1200}
+    assert [(s["name"], s["amount"]) for s in ramen[0]["shares"]] == [
+        ("Alex", 1200),
+        ("Bob", 1200),
+        ("Chloé", 1200),
+    ]
 
 
 def test_log_filters(api, cli, alex, pretty):
@@ -425,3 +436,208 @@ def test_archived_is_read_only(api, cli, alex):
 def test_options_before_a_command_are_not_ignored(api, cli, alex):
     assert cli("--in", "home", "add", "100", "Tea")[0] == 1
     assert not api.created
+
+
+def http_error(code, method="GET", url="https://api/registry"):
+    response = requests.Response()
+    response.status_code, response.reason = code, "Reason"
+    return requests.HTTPError(response=response, request=requests.Request(method, url).prepare())
+
+
+def test_me_is_never_part_of_a_name(api, cli):
+    api.trip.members[1].display_name = "James"
+    for args in (
+        ("add", "40", "Dinner", "--in", "tokyo", "--by", "alex", "--for", "me,alex"),
+        ("member", "rename", "me", "Al", "--in", "tokyo"),
+        ("use", "tokyo", "--as", "me"),
+    ):
+        code, _, err = cli(*args)
+        assert code == 1 and "don't know which member you are" in err
+    assert not api.created and api.trip.members[1].display_name == "James"
+
+
+@pytest.mark.parametrize("option", ["--in", "--for", "--by", "--split", "--on", "-c"])
+def test_empty_options_are_mistakes(api, cli, alex, option):
+    code, _, err = cli("add", "40", "Dinner", option, "")
+    assert code == 1 and "is empty" in err
+    assert cli("add", "40", "")[0] == 1
+    assert not api.created
+
+
+def test_commands_running_together_keep_each_others_changes(api, cli, alex):
+    waiting = State.load()
+    cli("add", "20", "Lunch")
+    with waiting.change():
+        waiting.current = "tXYZ"
+    assert State.load().current == "tXYZ"
+    assert [e["description"] for e in State.load().added] == ["Lunch"]
+
+    def remember(i):
+        state = State.load()
+        with state.change():
+            state.added.append({"token": "tABC", "id": i, "description": str(i)})
+
+    threads = [threading.Thread(target=remember, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(State.load().added) == 9
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("No tricount found"), http_error(404)])
+def test_undo_skips_a_tricount_that_is_gone(api, cli, alex, monkeypatch, failure):
+    cli("add", "20", "Lunch")
+    state = State.load()
+    with state.change():
+        state.added.append({"token": "tGONE", "id": 5, "description": "Gone"})
+    fetch = api.get_tricount
+
+    def get(token):
+        if token == "tGONE":
+            raise failure
+        return fetch(token)
+
+    monkeypatch.setattr(api, "get_tricount", get)
+    code, _, err = cli("undo")
+    assert code == 1 and "Can't undo Gone" in err
+    assert "Removed Lunch" in cli("undo")[1]
+
+
+def test_undo_keeps_the_entry_when_it_can_be_tried_again(api, cli, alex, monkeypatch):
+    cli("add", "20", "Lunch")
+
+    def fail(*args):
+        raise http_error(429)
+
+    monkeypatch.setattr(api, "get_tricount", fail)
+    assert cli("undo")[0] == 1
+    assert len(State.load().added) == 1
+
+    def refuse():
+        raise http_error(400)
+
+    monkeypatch.setattr(app, "connect", refuse)  # a failed login says nothing about the tricount
+    assert cli("undo")[0] == 1
+    assert len(State.load().added) == 1
+
+
+def test_undo_in_an_archived_tricount(api, cli, alex):
+    cli("add", "20", "Lunch")
+    api.trip.status = "READ_ONLY"
+    assert "archived or deleted" in cli("undo")[2]
+    assert "Nothing to undo" in cli("undo")[2]
+    assert len(api.trip.transactions) == 4
+
+
+def test_new_says_what_is_left_to_do(api, cli, monkeypatch):
+    def fail(*args):
+        raise http_error(429, "PUT")
+
+    monkeypatch.setattr(api, "add_members", fail)
+    code, _, err = cli("new", "Ski", "-c", "EUR", "--as", "Alex", "--with", "Bob")
+    assert code == 1 and "Created Ski, but" in err and "Don't create it again" in err
+    assert State.load().current == "tNEW"
+    monkeypatch.setattr(api, "get_tricount_by_id", fail)
+    assert "Created Ski, but" in cli("new", "Ski", "-c", "EUR", "--as", "Alex")[2]
+
+
+def test_same_names_are_told_apart_by_code(api, cli, monkeypatch):
+    other = deepcopy(api.trip)
+    other.public_identifier_token = "tXYZ"
+    monkeypatch.setattr(api, "list_tricounts", lambda: [api.trip, other])
+    assert "Tokyo trip (tABC), Tokyo trip (tXYZ)" in cli("leave", "tokyo")[2]
+    assert cli("use", "tXYZ", "--as", "bob")[0] == 0
+    assert State.load().current == "tXYZ"
+    api.trip.members[1].display_name = "Alex"
+    assert "Alex (a), Alex (b)" in cli("join", "tABC", "--as", "alex")[2]
+    assert cli("join", "tABC", "--as", "b")[0] == 0
+    assert State.load().me["tABC"] == "b"
+    assert len(json.loads(cli("--json")[1])["balances"]) == 3
+
+
+def test_pipes_stay_plain_with_force_color(monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert not render.pretty()
+
+
+def test_output_works_in_a_limited_encoding(tmp_path):
+    state = tmp_path / "tricount" / "state.json"
+    state.parent.mkdir()
+    state.write_text("broken")
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "XDG_CONFIG_HOME": str(tmp_path)}
+    result = subprocess.run(
+        [sys.executable, "-m", "tricount.cli", "log"], env=env, capture_output=True
+    )
+    assert result.returncode == 1
+    assert result.stderr.decode("utf-8").startswith("✗ Can't read")
+
+
+def test_total_counts_edited_expenses(api, cli, alex, pretty):
+    api.trip.transactions[0].amount = Amount("2400", "JPY")  # editing stores it positive
+    assert "3 expenses · ¥54,000" in cli()[1]
+
+
+def test_blank_custom_category(api, cli, alex, pretty):
+    api.trip.transactions[0].category_custom = " "
+    assert cli()[0] == 0 and cli("log")[0] == 0
+
+
+def test_printed_exports_cannot_control_the_terminal(api, cli, alex, tmp_path):
+    api.trip.transactions[0].description = "\x1b[2J\x9bTaxi"
+    for args in (("export", "-"), ("log", "--json"), ("log",)):
+        out = cli(*args)[1]
+        assert "Taxi" in out and "\x1b" not in out and "\x9b" not in out
+    assert json.loads(cli("log", "--json")[1])[2]["description"] == "\x1b[2J\x9bTaxi"
+
+
+def test_no_tracebacks(api, cli, alex, monkeypatch):
+    for amount in ("1e30", "9" * 40):
+        assert "too large" in cli("add", amount, "Dinner")[2]
+
+    def surprise(token):
+        raise KeyError("Response")
+
+    monkeypatch.setattr(api, "get_tricount", surprise)
+    code, _, err = cli()
+    assert code == 1 and "Something unexpected" in err
+
+
+@pytest.mark.parametrize("content", ["", "[]", "{}"])
+def test_damaged_credentials(monkeypatch, tmp_path, content):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = tmp_path / "tricount" / "credentials.json"
+    path.parent.mkdir()
+    path.write_text(content)
+    with pytest.raises(CliError, match="Can't read .*credentials.json"):
+        connect()
+    assert path.read_text() == content
+
+
+def test_every_request_has_a_timeout(monkeypatch, tmp_path):
+    server, timeouts = FakeServer(), []
+
+    def send(session, request, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return server.send(session, request)
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(requests.Session, "send", send)
+    connect().list_tricounts()  # logs in
+    server.valid = "expired"
+    connect().list_tricounts()  # is refused, logs in, tries again
+    assert len(timeouts) == 5 and set(timeouts) == {30}
+
+
+@pytest.mark.parametrize("method, warns", [("POST", True), ("GET", False)])
+def test_an_unanswered_change_may_have_worked(api, cli, alex, monkeypatch, method, warns):
+    request = requests.Request(method, "https://api/registry-entry").prepare()
+
+    for error in (requests.ReadTimeout(request=request), http_error(504, method)):
+
+        def fail(*args, error=error, **kwargs):
+            raise error
+
+        monkeypatch.setattr(api, "create_transaction_custom_split", fail)
+        assert ("may have worked" in cli("add", "20", "Lunch")[2]) is warns

@@ -22,7 +22,9 @@ def plain(value: Decimal) -> int | float:
 
 
 def print_json(data: Any) -> None:
-    print(json.dumps(data, indent=2, ensure_ascii=False))
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    # Escape what could control the terminal; json leaves some of it as it is.
+    print("".join(c if c.isprintable() or c in "\n\u200d" else json.dumps(c)[1:-1] for c in text))
 
 
 def print_rows(rows: Iterable[Iterable[Any]]) -> None:
@@ -47,10 +49,14 @@ def entry(tricount: Tricount, tx: Transaction) -> dict[str, Any]:
         "currency": tricount.currency,
         "by": names.get(tx.membership_uuid_owner, ""),
         "category": tx.category_custom or (tx.category or "").replace("UNCATEGORIZED", ""),
-        "shares": {
-            names.get(a.membership_uuid, ""): plain(abs(exact(a.amount.value, tricount.currency)))
+        "shares": [
+            {
+                "member": a.membership_uuid,
+                "name": names.get(a.membership_uuid, ""),
+                "amount": plain(abs(exact(a.amount.value, tricount.currency))),
+            }
             for a in tx.allocations
-        },
+        ],
     }
 
 
@@ -59,11 +65,16 @@ def _cell(text: str) -> str:
     return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-def to_csv(tricount: Tricount) -> str:
+def to_csv(tricount: Tricount, printed: bool = False) -> str:
+    """The entries as CSV. When printed, without what could control the terminal."""
+
+    def cell(text: str) -> str:
+        return _cell(clean(text) if printed else text)
+
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     fields = ["date", "type", "description", "amount", "currency", "by", "category"]
-    writer.writerow(fields + [_cell(m.display_name) for m in tricount.members])
+    writer.writerow(fields + [cell(m.display_name) for m in tricount.members])
     for tx in reversed(active(tricount)):
         row = entry(tricount, tx)
         shares = {
@@ -71,7 +82,7 @@ def to_csv(tricount: Tricount) -> str:
             for a in tx.allocations
         }
         writer.writerow(
-            [_cell(row[f]) if isinstance(row[f], str) else row[f] for f in fields]
+            [cell(row[f]) if isinstance(row[f], str) else row[f] for f in fields]
             + [shares.get(m.uuid, 0) for m in tricount.members]
         )
     return out.getvalue()

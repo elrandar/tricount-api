@@ -32,7 +32,8 @@ tricount undo                                   # remove the last one you added
 ```
 
 You pay and everybody shares equally unless you say otherwise. Names can be
-shortened as long as they are unambiguous, and `me` is you.
+shortened as long as they are unambiguous, and `me` is you. If two tricounts have
+the same name, use the code at the end of their sharing link instead.
 
 ## Look back and settle up
 
@@ -74,6 +75,14 @@ isn't a terminal, and JSON with `--json`:
 tricount log | cut -f 4,5
 tricount settle --json | jq '.[] | select(.from == "Alex")'
 ```
+
+In JSON, `balances` and `shares` are lists with each member's ID, name and amount.
+
+An option with an empty value, like `--for "$WHO"` when the variable isn't set, is
+an error, so a mistake in a script never charges everybody.
+
+If Tricount doesn't answer within 30 seconds the command stops. When it had already
+sent a change, it says so: check `tricount log` before running it again.
 
 Results go to standard output, errors and progress to standard error. `NO_COLOR`
 turns colours off.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -38,7 +39,7 @@ EMOJI = {
 
 def pretty() -> bool:
     """Whether a person is reading, rather than a file or another program."""
-    return stdout().is_terminal
+    return sys.stdout.isatty()  # Rich also says yes to a pipe when FORCE_COLOR is set
 
 
 def stdout() -> Console:
@@ -77,8 +78,8 @@ def position(value: Decimal, currency: str) -> str:
 
 def _emoji(tx: Transaction) -> str:
     if tx.category_custom:
-        last = tx.category_custom.split()[-1]
-        return last if len(last) == 1 and cell_len(last) == 2 else ""
+        last = tx.category_custom.split()[-1:]
+        return last[0] if last and len(last[0]) == 1 and cell_len(last[0]) == 2 else ""
     return EMOJI.get(tx.category or "", "")
 
 
@@ -193,11 +194,11 @@ def payments(tricount: Tricount, plan: Sequence[tuple[str, str, Decimal]], me: s
 def overview(tricount: Tricount, me: str | None, entries: Sequence[Transaction]) -> None:
     console = stdout()
     expenses = [
-        Decimal(t.amount.value)
+        abs(Decimal(t.amount.value))  # edited expenses can be stored with the other sign
         for t in tricount.transactions
         if t.status == TransactionStatus.ACTIVE and t.transaction_type == TransactionType.NORMAL
     ]
-    total = abs(sum(expenses, Decimal(0)))
+    total = sum(expenses, Decimal(0))
     count = f"{len(expenses)} expense{'' if len(expenses) == 1 else 's'}"
     header = Table.grid(expand=True)
     header.add_column(no_wrap=True, overflow="ellipsis", ratio=1)

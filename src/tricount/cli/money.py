@@ -15,6 +15,8 @@ ZERO_DECIMAL = {
 }  # fmt: skip
 SYMBOLS = {"EUR": "€", "GBP": "£", "JPY": "¥", "USD": "$"}
 
+LARGEST = Decimal(10) ** 12
+
 T = TypeVar("T")
 
 
@@ -31,6 +33,8 @@ def parse_amount(text: str, currency: str) -> Decimal:
         raise CliError(f'"{text}" is not an amount', "Try: tricount add 42.50 Dinner")
     if amount <= 0:
         raise CliError("The amount must be more than zero")
+    if amount >= LARGEST:
+        raise CliError("That amount is too large")
     unit = Decimal(1).scaleb(-_decimals(currency))
     if amount % unit:
         raise CliError(f"{currency} amounts have at most {_decimals(currency)} decimals")

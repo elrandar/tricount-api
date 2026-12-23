@@ -24,8 +24,20 @@ def token_from(link: str) -> str:
     return token
 
 
-def find(query: str, options: Sequence[tuple[str, T]], what: str, where: str = "") -> T:
-    """Match an exact name, then a unique start, then a unique part of a name."""
+def find(
+    query: str,
+    options: Sequence[tuple[str, T]],
+    what: str,
+    where: str = "",
+    codes: Sequence[str] = (),
+) -> T:
+    """
+    Match an exact name, then a unique start, then a unique part of a name.
+
+    Codes, one per option, tell apart options that have the same name.
+    """
+    if query.strip() in codes:
+        return options[codes.index(query.strip())][1]
     wanted = query.strip().casefold()
     names = [name.casefold() for name, _ in options]
     for matches in (
@@ -36,8 +48,12 @@ def find(query: str, options: Sequence[tuple[str, T]], what: str, where: str = "
         if len(matches) == 1:
             return options[matches[0]][1]
         if matches:
-            listed = ", ".join(options[i][0] for i in matches)
-            raise CliError(f'"{query}" matches several: {listed}')
+            listed = [options[i][0] for i in matches]
+            hint = None
+            if codes and len({n.casefold() for n in listed}) < len(listed):
+                listed = [f"{options[i][0]} ({codes[i]})" for i in matches]
+                hint = "Use the code in brackets instead of the name."
+            raise CliError(f'"{query}" matches several: {", ".join(listed)}', hint)
     close = get_close_matches(wanted, names, n=1, cutoff=0.5)
     if close:
         hint = f"Did you mean {options[names.index(close[0])][0]}?"
@@ -52,7 +68,7 @@ def find_category(query: str) -> Category:
 
 
 def parse_day(text: str | None, now: datetime) -> datetime:
-    day = (text or "today").strip().lower()
+    day = "today" if text is None else text.strip().lower()
     if day == "today":
         return now
     noon = now.replace(hour=12, minute=0, second=0, microsecond=0)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from typing import Annotated, Optional, TypeVar
 
 import requests
 import typer
+from urllib3.exceptions import ProtocolError
 
 from tricount import __version__
 from tricount.cli import render
@@ -25,6 +27,8 @@ from tricount.client import CredentialsNotReusableError, Member, Tricount, Trico
 
 T = TypeVar("T")
 
+ISSUES = "https://github.com/elrandar/tricount-api/issues"
+
 app = typer.Typer(
     help="Split expenses from your terminal. Run it alone to see the current tricount.",
     epilog="Unofficial: not affiliated with Tricount or bunq.",
@@ -34,16 +38,38 @@ app = typer.Typer(
 members = typer.Typer(help="Add, rename or remove members, for everybody.", no_args_is_help=True)
 app.add_typer(members, name="member")
 
+
+def _filled(param: typer.CallbackParam, value: Optional[str]) -> Optional[str]:
+    """Refuse --for "": a script's unset variable must not mean everybody."""
+    if value is not None and not value.strip():
+        name = param.opts[0] if param.opts[0].startswith("-") else param.metavar
+        raise CliError(f"{name} is empty", "Give it a value, or leave it out.")
+    return value
+
+
 In = Annotated[
     Optional[str],
-    typer.Option("--in", metavar="TRICOUNT", help="Another tricount, just this once."),
+    typer.Option(
+        "--in", metavar="TRICOUNT", callback=_filled, help="Another tricount, just this once."
+    ),
 ]
 Json = Annotated[bool, typer.Option("--json", help="Print JSON.")]
 On = Annotated[
     Optional[str],
-    typer.Option(metavar="DAY", help="yesterday, a weekday, or 2026-12-18. Default: today."),
+    typer.Option(
+        metavar="DAY",
+        callback=_filled,
+        help="yesterday, a weekday, or 2026-12-18. Default: today.",
+    ),
 ]
-As = Annotated[Optional[str], typer.Option("--as", metavar="NAME", help="Which member you are.")]
+As = Annotated[
+    Optional[str],
+    typer.Option("--as", metavar="NAME", callback=_filled, help="Which member you are."),
+]
+By = Annotated[
+    Optional[str],
+    typer.Option("--by", metavar="NAME", callback=_filled, help="Who paid. Default: you."),
+]
 
 
 @contextmanager
@@ -83,17 +109,28 @@ def _members(tricount: Tricount) -> list[tuple[str, Member]]:
 
 
 def _person(tricount: Tricount, name: str, me: Member | None = None) -> Member:
-    if me and name.strip().lower() == "me":
-        return me
     where = f" in {render.clean(tricount.title)}"
-    return find(name, _members(tricount), "member", where)
+    if name.strip().lower() == "me":
+        if me and me.status == "ACTIVE":
+            return me
+        # Never search for it as a name: it is a part of James.
+        raise CliError(
+            f"I don't know which member you are{where}",
+            f"Tell me with: tricount join {tricount.public_identifier_token} --as NAME",
+        )
+    members = _members(tricount)
+    return find(name, members, "member", where, codes=[m.uuid for _, m in members])
+
+
+def _find_tricount(name: str, joined: Sequence[Tricount]) -> Tricount:
+    if not joined:
+        raise CliError("You haven't joined any tricount yet", "Start with: tricount join LINK")
+    options = [(render.clean(t.title), t) for t in joined]
+    return find(name, options, "tricount", codes=[t.public_identifier_token for t in joined])
 
 
 def _pick_tricount(api: TricountAPI, name: str) -> str:
-    options = [(render.clean(t.title), t) for t in api.list_tricounts()]
-    if not options:
-        raise CliError("You haven't joined any tricount yet", "Start with: tricount join LINK")
-    return find(name, options, "tricount").public_identifier_token
+    return _find_tricount(name, api.list_tricounts()).public_identifier_token
 
 
 def _identify(state: State, tricount: Tricount, name: str | None) -> Member:
@@ -115,8 +152,8 @@ def _identify(state: State, tricount: Tricount, name: str | None) -> Member:
             _members(tricount),
             f"Tell me with: tricount join {token} --as NAME",
         )
-    state.me[token] = me.uuid
-    state.save()
+    with state.change():
+        state.me[token] = me.uuid
     return me
 
 
@@ -152,8 +189,8 @@ def _payer(state: State, tricount: Tricount, by: str | None) -> tuple[Member, Me
 
 def _remember(state: State, tricount: Tricount, id: int, description: str) -> None:
     token = tricount.public_identifier_token
-    state.added.append({"token": token, "id": id, "description": description})
-    state.save()
+    with state.change():
+        state.added.append({"token": token, "id": id, "description": description})
 
 
 def _called(member: Member, me: Member | None) -> str:
@@ -205,7 +242,9 @@ def overview(
                 "token": tricount.public_identifier_token,
                 "currency": tricount.currency,
                 "me": me.display_name if me else None,
-                "balances": {names.get(u, u): plain(v) for u, v in values},
+                "balances": [
+                    {"member": u, "name": names.get(u, ""), "amount": plain(v)} for u, v in values
+                ],
             }
         )
     elif render.pretty():
@@ -219,9 +258,7 @@ def join(
     link: Annotated[
         str, typer.Argument(metavar="LINK", help="Sharing link, or just its last part.")
     ],
-    name: Annotated[
-        Optional[str], typer.Option("--as", metavar="NAME", help="Which member you are.")
-    ] = None,
+    name: As = None,
 ) -> None:
     """Join a tricount and make it the current one."""
     token = token_from(link)
@@ -231,8 +268,8 @@ def join(
     with _working("Joining"):
         api = connect()
         tricount = api.join_tricount(token)
-    state.current = token
-    state.save()
+    with state.change():
+        state.current = token
     people = len(_members(tricount))
     render.done(
         f"Joined {render.clean(tricount.title)} · {tricount.currency} · "
@@ -245,11 +282,10 @@ def join(
 @app.command()
 def use(
     name: Annotated[
-        Optional[str], typer.Argument(metavar="NAME", help="Its name, or part of it.")
+        Optional[str],
+        typer.Argument(metavar="NAME", callback=_filled, help="Its name, or part of it."),
     ] = None,
-    member: Annotated[
-        Optional[str], typer.Option("--as", metavar="NAME", help="Which member you are.")
-    ] = None,
+    member: As = None,
 ) -> None:
     """Switch to another tricount."""
     state = State.load()
@@ -258,10 +294,8 @@ def use(
     with _working("Loading"):
         api = connect()
         joined = [t for t in api.list_tricounts() if not t.is_archived]
-    if not joined:
-        raise CliError("You haven't joined any tricount yet", "Start with: tricount join LINK")
-    if name:
-        tricount = find(name, [(render.clean(t.title), t) for t in joined], "tricount")
+    if name or not joined:
+        tricount = _find_tricount(name or "", joined)
     else:
         joined.sort(key=lambda t: t.public_identifier_token != state.current)
         width = max(len(render.clean(t.title)) for t in joined)
@@ -277,8 +311,8 @@ def use(
             "Name one: tricount use NAME",
         )
     _identify(state, tricount, member)
-    state.current = tricount.public_identifier_token
-    state.save()
+    with state.change():
+        state.current = tricount.public_identifier_token
     render.done(f"Now using {render.clean(tricount.title)}")
 
 
@@ -301,23 +335,35 @@ def add(
     what: Annotated[
         list[str], typer.Argument(metavar="WHAT", help="What it was for. No quotes needed.")
     ],
-    by: Annotated[
-        Optional[str], typer.Option(metavar="NAME", help="Who paid. Default: you.")
-    ] = None,
+    by: By = None,
     among: Annotated[
         Optional[str],
-        typer.Option("--for", metavar="NAMES", help="Who shares it, like alex,bob. Default: all."),
+        typer.Option(
+            "--for",
+            metavar="NAMES",
+            callback=_filled,
+            help="Who shares it, like alex,bob. Default: all.",
+        ),
     ] = None,
     on: On = None,
     category: Annotated[
         Optional[str],
         typer.Option(
-            "--category", "-c", metavar="CATEGORY", help="Like food, transport or groceries."
+            "--category",
+            "-c",
+            metavar="CATEGORY",
+            callback=_filled,
+            help="Like food, transport or groceries.",
         ),
     ] = None,
     weights: Annotated[
         Optional[str],
-        typer.Option("--split", metavar="SHARES", help="Uneven shares, like alex:2,bob:1."),
+        typer.Option(
+            "--split",
+            metavar="SHARES",
+            callback=_filled,
+            help="Uneven shares, like alex:2,bob:1.",
+        ),
     ] = None,
     where: In = None,
 ) -> None:
@@ -327,6 +373,9 @@ def add(
     kind = find_category(category) if category else None
     if among and weights:
         raise CliError("Use either --for or --split, not both")
+    description = " ".join(what)
+    if not description.strip():
+        raise CliError("What was it for?", "Try: tricount add 42.50 Dinner")
     api, tricount = _open(state, where, change=True)
     currency = tricount.currency
     total = parse_amount(amount, currency)
@@ -341,7 +390,6 @@ def add(
     # The payer covers any cent that can't be split.
     people.sort(key=lambda person: person[0].uuid != payer.uuid)
     shares = split(total, people)
-    description = " ".join(what)
     before = balances(tricount)
     with _working("Adding"):
         id = api.create_transaction_custom_split(
@@ -381,15 +429,37 @@ def undo() -> None:
     if not state.added:
         raise CliError("Nothing to undo", "Only what you add with this command can be undone.")
     last = state.added[-1]
-    with _working("Removing"):
+    label = render.clean(last["description"])
+
+    def forget() -> None:
+        with state.change():
+            state.added = [e for e in state.added if e != last]
+
+    with _working("Logging in"):
         api = connect()
-        tricount = api.get_tricount(last["token"])
-        found = next((t for t in tricount.transactions if t.id == last["id"]), None)
-        if found:
-            api.delete_transaction(tricount, last["id"])
-    state.added.pop()
-    state.save()
-    name = render.clean(found.description if found else last["description"])
+    try:
+        with _working("Removing"):
+            tricount = api.get_tricount(last["token"])
+            found = next((t for t in active(tricount) if t.id == last["id"]), None)
+            if found and not tricount.is_archived:
+                api.delete_transaction(tricount, last["id"])
+    except (requests.HTTPError, RuntimeError) as e:
+        if isinstance(e, requests.HTTPError) and (
+            e.response is None or e.response.status_code not in {400, 403, 404}
+        ):
+            raise  # worth trying again, unlike a tricount that is gone
+        forget()
+        raise CliError(
+            f"Can't undo {label}: its tricount is gone or you left it",
+            "Skipped it. Run undo again for the one before.",
+        ) from e
+    forget()
+    if found and tricount.is_archived:  # deleted tricounts look archived too
+        raise CliError(
+            f"Can't undo {label}: {render.clean(tricount.title)} is archived or deleted",
+            "Skipped it. Run undo again for the one before.",
+        )
+    name = render.clean(found.description) if found else label
     title = render.clean(tricount.title)
     if found:
         render.done(f"Removed {name} from {title}")
@@ -400,10 +470,12 @@ def undo() -> None:
 @app.command()
 def log(
     by: Annotated[
-        Optional[str], typer.Option(metavar="NAME", help="Only what this member paid.")
+        Optional[str],
+        typer.Option(metavar="NAME", callback=_filled, help="Only what this member paid."),
     ] = None,
     since: Annotated[
-        Optional[str], typer.Option(metavar="DAY", help="From this day on, like monday.")
+        Optional[str],
+        typer.Option(metavar="DAY", callback=_filled, help="From this day on, like monday."),
     ] = None,
     everything: Annotated[bool, typer.Option("--all", "-a", help="More than the last 20.")] = False,
     where: In = None,
@@ -455,9 +527,7 @@ def settle_up(where: In = None, as_json: Json = False) -> None:
 def pay(
     to: Annotated[str, typer.Argument(metavar="NAME", help="Who got the money.")],
     amount: Annotated[str, typer.Argument(metavar="AMOUNT", help="How much, like 42.50.")],
-    by: Annotated[
-        Optional[str], typer.Option(metavar="NAME", help="Who paid. Default: you.")
-    ] = None,
+    by: By = None,
     on: On = None,
     where: In = None,
 ) -> None:
@@ -523,7 +593,10 @@ def new(
     ],
     name: Annotated[str, typer.Option("--as", metavar="NAME", help="Your name in it.")],
     others: Annotated[
-        Optional[str], typer.Option("--with", metavar="NAMES", help="Everybody else: bob,chloé.")
+        Optional[str],
+        typer.Option(
+            "--with", metavar="NAMES", callback=_filled, help="Everybody else: bob,chloé."
+        ),
     ] = None,
 ) -> None:
     """Create a tricount and make it the current one."""
@@ -532,17 +605,36 @@ def new(
     if not (len(code) == 3 and code.isascii() and code.isalpha()):
         raise CliError(f'"{currency}" is not a currency code', "Use three letters, like EUR")
     names = _new_names([name, *(others.split(",") if others else [])], [])
+    full_title = " ".join(title)
+    if not full_title.strip():
+        raise CliError("The title is empty", "Try: tricount new Ski trip -c EUR --as Alex")
     with _working("Creating"):
         api = connect()
-        id = api.create_tricount(" ".join(title), code)
-        tricount = api.get_tricount_by_id(id)
-        api.rename_member(tricount, tricount.members[0], names[0])
-        if names[1:]:
-            api.add_members(api.get_tricount_by_id(id), names[1:])
-    token = tricount.public_identifier_token
-    state.current = token
-    state.me[token] = tricount.members[0].uuid
-    state.save()
+        id = api.create_tricount(full_title, code)
+        try:
+            tricount = api.get_tricount_by_id(id)
+        except (requests.RequestException, RuntimeError) as e:
+            raise CliError(
+                f"Created {render.clean(full_title)}, but couldn't open it: {_explain(e)[0]}",
+                "Don't create it again. Find it with: tricount list",
+            ) from e
+        token, first = tricount.public_identifier_token, tricount.members[0]
+        with state.change():
+            state.current = token
+            state.me[token] = first.uuid
+        try:
+            if names[1:]:  # names the first member in the same request
+                me = replace(first, display_name=names[0])
+                api.add_members(replace(tricount, members=[me]), names[1:])
+            else:
+                api.rename_member(tricount, first, names[0])
+        except requests.RequestException as e:
+            raise CliError(
+                f"Created {render.clean(full_title)}, but couldn't set its members: "
+                f"{_explain(e)[0]}",
+                "Don't create it again. It is the current tricount: "
+                "finish it with tricount member rename and tricount member add.",
+            ) from e
     render.done(f"Created {render.clean(tricount.title)} · {code} · {', '.join(names)}")
     render.note(f"Share it: https://tricount.com/{token}")
 
@@ -562,10 +654,10 @@ def export(
     if file.exists() and not force:
         raise CliError(f"{file} already exists", "Replace it with: --force")
     _, tricount = _open(State.load(), where)
-    text = to_csv(tricount) if kind == ".csv" else to_json(tricount)
     if str(file) == "-":
-        print(text, end="")
+        print(to_csv(tricount, printed=True), end="")
         return
+    text = to_csv(tricount) if kind == ".csv" else to_json(tricount)
     # Excel needs the byte order mark to read accents; "x" never replaces a file.
     encoding = "utf-8-sig" if kind == ".csv" else "utf-8"
     with open(file, "w" if force else "x", encoding=encoding, newline="") as f:
@@ -584,10 +676,11 @@ def leave(
         tricount = api.get_tricount(_pick_tricount(api, name))
         api.leave_tricount(tricount)
     token = tricount.public_identifier_token
-    state.me.pop(token, None)
-    if state.current == token:
-        state.current = None
-    state.save()
+    with state.change():
+        state.me.pop(token, None)
+        state.added = [e for e in state.added if e["token"] != token]
+        if state.current == token:
+            state.current = None
     render.done(f"Left {render.clean(tricount.title)}")
     render.note(f"Join again with: tricount join {token}")
 
@@ -669,7 +762,20 @@ def member_remove(
     render.done(f"Removed {who} from {title}")
 
 
+def _may_have_worked(e: requests.RequestException) -> bool:
+    """Whether a change was sent without a clear answer, so repeating it could do it twice."""
+    request = e.request
+    if request is None or request.method == "GET" or "session-registry" in str(request.url):
+        return False
+    if isinstance(e, requests.HTTPError):
+        return e.response is not None and e.response.status_code >= 500
+    dropped = bool(e.args) and isinstance(e.args[0], ProtocolError)
+    return isinstance(e, requests.ReadTimeout) or dropped
+
+
 def _explain(e: Exception) -> tuple[str, str | None]:
+    unsure = isinstance(e, requests.RequestException) and _may_have_worked(e)
+    check = "It may have worked anyway. Check before trying again: tricount log"
     if isinstance(e, CredentialsNotReusableError):
         return "These credentials can't log in any more", (
             "Remove credentials.json from the tricount config folder, then join again."
@@ -681,17 +787,27 @@ def _explain(e: Exception) -> tuple[str, str | None]:
             reason = e.response.reason
         code = e.response.status_code
         hint = "Too many requests. Wait a few minutes." if code == 429 else None
+        if unsure:
+            hint = check
         return f"Tricount said no (HTTP {code}): {reason}", hint
+    if unsure:
+        return "Tricount didn't answer", check
     if isinstance(e, requests.RequestException):
         return "Can't reach Tricount", "Check your connection and try again."
-    return str(e), None
+    if isinstance(e, (OSError, RuntimeError)):
+        return str(e), None
+    return f"Something unexpected happened: {type(e).__name__}: {e}", f"Please report it: {ISSUES}"
 
 
 def run() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        # Windows can't write every name to a file or pipe in its default encoding.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     try:
         app(prog_name="tricount")
     except CliError as e:
         render.error(str(e), e.hint)
-    except (requests.RequestException, OSError, RuntimeError) as e:
+    except Exception as e:
         render.error(*_explain(e))
     sys.exit(1)
