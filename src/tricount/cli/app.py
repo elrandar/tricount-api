@@ -133,16 +133,19 @@ def _pick_tricount(api: TricountAPI, name: str) -> str:
     return _find_tricount(name, api.list_tricounts()).public_identifier_token
 
 
-def _identify(state: State, tricount: Tricount, name: str | None) -> Member:
+def _identify(api: TricountAPI, state: State, tricount: Tricount, name: str | None) -> Member:
     """
-    Find out who the user is, and remember it on this computer only.
+    Find out who the user is, and remember it here and on Tricount.
 
     Tricount links every new account to the first member, so its answer can't be
-    trusted. Correcting it there resets the first member's name for everybody.
+    trusted. Left uncorrected, others see the user's changes under that name.
     """
     token = tricount.public_identifier_token
     known = tricount.get_member_by_uuid(state.me.get(token, ""))
     if known and known.status == "ACTIVE" and not name:
+        # Only some requests tell who is linked. Without an answer, assume it is right.
+        if tricount.membership_uuid_active:
+            _link(api, tricount, known)
         return known
     if name:
         me = _person(tricount, name)
@@ -154,7 +157,22 @@ def _identify(state: State, tricount: Tricount, name: str | None) -> Member:
         )
     with state.change():
         state.me[token] = me.uuid
+    _link(api, tricount, me)
     return me
+
+
+def _link(api: TricountAPI, tricount: Tricount, me: Member) -> None:
+    """Tell Tricount who the user is. Everything else works without, so never fail."""
+    if tricount.membership_uuid_active == me.uuid:
+        return
+    try:
+        with _working("Linking"):
+            api.link_to_member(tricount, me)
+    except (requests.RequestException, RuntimeError) as e:
+        render.warn(
+            f"Others may see your changes under another name: {_explain(e)[0]}",
+            f"Try again with: tricount join {tricount.public_identifier_token}",
+        )
 
 
 def _current(state: State) -> str:
@@ -179,11 +197,13 @@ def _me(state: State, tricount: Tricount) -> Member | None:
     return tricount.get_member_by_uuid(state.me.get(tricount.public_identifier_token, ""))
 
 
-def _payer(state: State, tricount: Tricount, by: str | None) -> tuple[Member, Member | None]:
+def _payer(
+    api: TricountAPI, state: State, tricount: Tricount, by: str | None
+) -> tuple[Member, Member | None]:
     """Who pays, and who the user is if that is known."""
     if by and by.strip().lower() != "me":
         return _person(tricount, by), _me(state, tricount)
-    me = _identify(state, tricount, None)
+    me = _identify(api, state, tricount, None)
     return me, me
 
 
@@ -275,7 +295,7 @@ def join(
         f"Joined {render.clean(tricount.title)} · {tricount.currency} · "
         f"{people} member{'' if people == 1 else 's'}"
     )
-    me = _identify(state, tricount, name)
+    me = _identify(api, state, tricount, name)
     render.note(f"You are {render.clean(me.display_name)}")
 
 
@@ -310,7 +330,7 @@ def use(
             ],
             "Name one: tricount use NAME",
         )
-    _identify(state, tricount, member)
+    _identify(api, state, tricount, member)
     with state.change():
         state.current = tricount.public_identifier_token
     render.done(f"Now using {render.clean(tricount.title)}")
@@ -379,7 +399,7 @@ def add(
     api, tricount = _open(state, where, change=True)
     currency = tricount.currency
     total = parse_amount(amount, currency)
-    payer, me = _payer(state, tricount, by)
+    payer, me = _payer(api, state, tricount, by)
     if weights:
         people = _weights(tricount, weights, me)
     elif among:
@@ -484,10 +504,10 @@ def log(
     """List expenses and payments, newest first."""
     state = State.load()
     start = parse_day(since, datetime.now()).strftime("%Y-%m-%d") if since else ""
-    _, tricount = _open(state, where)
+    api, tricount = _open(state, where)
     entries = [t for t in active(tricount) if t.date[:10] >= start]
     if by:
-        payer, _ = _payer(state, tricount, by)
+        payer, _ = _payer(api, state, tricount, by)
         entries = [t for t in entries if t.membership_uuid_owner == payer.uuid]
     if as_json:
         print_json([entry(tricount, t) for t in entries])
@@ -537,7 +557,7 @@ def pay(
     api, tricount = _open(state, where, change=True)
     currency = tricount.currency
     total = parse_amount(amount, currency)
-    payer, me = _payer(state, tricount, by)
+    payer, me = _payer(api, state, tricount, by)
     receiver = _person(tricount, to, me)
     if receiver.uuid == payer.uuid:
         raise CliError("The payer and the receiver are the same person")

@@ -77,6 +77,7 @@ class FakeAPI:
 
     def link_to_member(self, tricount, member):
         self.linked = member.uuid
+        self.links = getattr(self, "links", 0) + 1
 
     def create_transaction_custom_split(self, tricount, what, amount, payer, shares, **extra):
         self.created.append((what, amount, payer.uuid, {m.uuid: v for m, v in shares}, extra))
@@ -147,7 +148,7 @@ def pretty(monkeypatch):
 def test_whole_flow_without_prompts(api, cli, pretty):
     assert cli("join", "https://tricount.com/tABC", "--as", "alex")[0] == 0
     assert State.load().me == {"tABC": "a"}
-    assert api.linked is None  # linking would rename another member
+    assert api.linked == "a"
     code, out, _ = cli()
     assert code == 0
     assert "Tokyo trip" in out and "3 expenses · ¥54,000" in out
@@ -169,6 +170,43 @@ def test_join_without_a_terminal_needs_a_name_first(api, cli):
     code, _, err = cli("join", "tABC")
     assert code == 1 and "--as NAME" in err
     assert not api.joined
+
+
+def test_join_links_the_right_member(api, cli):
+    api.trip.membership_uuid_active = "a"  # as Tricount does for every new account
+    cli("join", "tABC", "--as", "bob")
+    assert api.linked == "b"
+
+
+def test_joining_again_repairs_a_wrong_link_only(api, cli):
+    cli("join", "tABC", "--as", "bob")
+    api.trip.membership_uuid_active = "a"  # left by version 0.2.0
+    assert cli("join", "tABC")[0] == 0
+    assert (api.linked, api.links) == ("b", 2)
+    api.trip.membership_uuid_active = "b"
+    cli("join", "tABC")
+    cli("use", "tokyo")
+    cli("add", "1000", "Tea")
+    assert api.links == 2
+
+
+def test_switching_repairs_a_wrong_link(api, cli):
+    cli("join", "tABC", "--as", "bob")
+    api.trip.membership_uuid_active, api.linked = "a", None
+    assert cli("use", "tokyo")[0] == 0
+    assert api.linked == "b"
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError(), RuntimeError("No tricount found")])
+def test_joining_works_when_linking_fails(api, cli, monkeypatch, error):
+    def fail(tricount, member):
+        raise error
+
+    monkeypatch.setattr(api, "link_to_member", fail)
+    code, out, err = cli("join", "tABC", "--as", "bob")
+    assert code == 0 and "You are Bob" in out
+    assert "under another name" in err and "tricount join tABC" in err
+    assert State.load().me == {"tABC": "b"}
 
 
 def test_use_without_a_terminal(api, cli):

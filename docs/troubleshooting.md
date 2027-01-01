@@ -24,6 +24,17 @@ your tricounts again with `join_tricount()` and their sharing tokens. You don't
 need `link_to_member()` to read or add expenses, and before 0.2.0 it can
 [rename a member](guides/manage.md#link-yourself-to-a-member).
 
+## Your changes show up under someone else's name
+
+Tricount links every new account to the first member. Before 0.2.1, the command
+line didn't correct that. Upgrade, then join again with your name:
+
+```bash
+tricount join https://tricount.com/tABC123xyz --as alex
+```
+
+In Python, call [`link_to_member()`](guides/manage.md#link-yourself-to-a-member).
+
 ## HTTP 422 "Please update your app"
 
 The client identifies itself as the official Android app, and Tricount rejects old

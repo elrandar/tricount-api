@@ -63,6 +63,13 @@ def note(message: str) -> None:
     stdout().print(Text(f"  {message}", style="dim"))
 
 
+def warn(message: str, hint: str) -> None:
+    """Something minor failed. Not on stdout, which may be piped."""
+    console = stderr()
+    console.print(Text(f"! {clean(message)}", style="yellow"))
+    console.print(Text(f"  {clean(hint)}", style="dim"))
+
+
 def error(message: str, hint: str | None = None) -> None:
     console = stderr()
     console.print(Text.assemble(("✗ ", "bold red"), clean(message)))

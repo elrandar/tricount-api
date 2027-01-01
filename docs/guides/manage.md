@@ -20,8 +20,10 @@ your account and you can edit it. You are linked to the first member.
 
 ### Link yourself to a member
 
-The link only decides whose balance the app shows as "yours". You can add expenses
-for any member either way, and once linked you can switch members but not unlink.
+The link decides whose balance the app shows as "yours", and whose name others see
+on the changes you make. You can add expenses for any member either way, and once
+linked you can switch members but not unlink. On the command line,
+`tricount join LINK --as NAME` links you.
 
 ```python
 print(tricount.linked_member.display_name)
